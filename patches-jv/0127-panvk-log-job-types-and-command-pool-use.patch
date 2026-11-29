@@ -1,0 +1,117 @@
+diff --git a/src/panfrost/lib/pan_jc.h b/src/panfrost/lib/pan_jc.h
+index 4fb2469..2e80847 100644
+--- a/src/panfrost/lib/pan_jc.h
++++ b/src/panfrost/lib/pan_jc.h
+@@ -10,6 +10,10 @@
+ 
+ #include "genxml/gen_macros.h"
+ #include "pan_pool.h"
++#include "util/u_atomic.h"
++
++/* Diagnostics: jobs added to job chains, by Mali job type (panvk_physical_device.c). */
++extern uint32_t pan_jc_job_counts[16];
+ 
+ /* Job chain */
+ struct pan_jc {
+@@ -157,6 +161,7 @@ pan_jc_add_job(struct pan_jc *jc, enum mali_job_type type, bool barrier,
+ 
+    /* Assign the index */
+    unsigned index = ++jc->job_index;
++   p_atomic_inc(&pan_jc_job_counts[(unsigned)type & 15]);
+ 
+    pan_cast_and_pack(job->cpu, JOB_HEADER, header) {
+       header.type = type;
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 0ae5154..32c9f37 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -40,6 +40,7 @@
+ #include "util/log.h"
+ #include "util/os_time.h"
+ #include "util/simple_mtx.h"
++#include "util/u_atomic.h"
+ #include "vk_log.h"
+ 
+ static void panvk_signal_event_syncobjs(struct panvk_gpu_queue *queue,
+@@ -154,6 +155,21 @@ panvk_gpu_stats_done(struct panvk_device *dev, int64_t t_submit)
+       simple_mtx_unlock(&panvk_gpu_stats.lock);
+       return;
+    }
++
++   /* Jobs added to chains and command pool bytes allocated since the last line. */
++   extern uint32_t pan_jc_job_counts[16];
++   extern uint64_t panvk_cmd_alloc_bytes;
++   static uint32_t last_jobs[16];
++   static uint64_t last_alloc;
++   uint32_t jobs[16];
++   for (unsigned i = 0; i < 16; i++) {
++      const uint32_t cur = p_atomic_read(&pan_jc_job_counts[i]);
++      jobs[i] = cur - last_jobs[i];
++      last_jobs[i] = cur;
++   }
++   const uint64_t alloc_now = p_atomic_read(&panvk_cmd_alloc_bytes);
++   const double alloc_mib = (double)(alloc_now - last_alloc) / (1024.0 * 1024.0);
++   last_alloc = alloc_now;
+    const double busy = 100.0 * (double)panvk_gpu_stats.busy_ns / (double)elapsed;
+    const uint64_t submits = panvk_gpu_stats.submits;
+    const double avg_ms = submits ? (double)panvk_gpu_stats.latency_ns / (double)submits / 1e6 : 0;
+@@ -163,8 +179,19 @@ panvk_gpu_stats_done(struct panvk_device *dev, int64_t t_submit)
+    panvk_gpu_stats.submits = panvk_gpu_stats.latency_ns = panvk_gpu_stats.max_latency_ns = 0;
+    simple_mtx_unlock(&panvk_gpu_stats.lock);
+ 
++   mesa_logi("panvk: jobs in %.1f s: vertex %u tiler %u compute %u write %u flush %u fragment %u other %u; cmd pool %.1f MiB",
++             (double)elapsed / 1e9, jobs[5], jobs[7], jobs[4], jobs[2], jobs[3], jobs[9],
++             jobs[0] + jobs[1] + jobs[6] + jobs[8] + jobs[10] + jobs[11] + jobs[12] + jobs[13] +
++                jobs[14] + jobs[15],
++             alloc_mib);
+    mesa_logi("panvk: gpu %.1f s: %llu submits, %.0f%% busy, latency avg %.1f ms max %.1f ms",
+              (double)elapsed / 1e9, (unsigned long long)submits, busy, avg_ms, max_ms);
++   vk_logw(VK_LOG_OBJS(vk_device_to_handle(&dev->vk)),
++           "panvk: jobs in %.1f s: vertex %u tiler %u compute %u write %u flush %u fragment %u other %u; cmd pool %.1f MiB",
++           (double)elapsed / 1e9, jobs[5], jobs[7], jobs[4], jobs[2], jobs[3], jobs[9],
++           jobs[0] + jobs[1] + jobs[6] + jobs[8] + jobs[10] + jobs[11] + jobs[12] + jobs[13] +
++              jobs[14] + jobs[15],
++           alloc_mib);
+    vk_logw(VK_LOG_OBJS(vk_device_to_handle(&dev->vk)),
+            "panvk: gpu %.1f s: %llu submits, %.0f%% busy, latency avg %.1f ms max %.1f ms",
+            (double)elapsed / 1e9, (unsigned long long)submits, busy, avg_ms, max_ms);
+diff --git a/src/panfrost/vulkan/panvk_cmd_alloc.h b/src/panfrost/vulkan/panvk_cmd_alloc.h
+index 947300f..cb7f89b 100644
+--- a/src/panfrost/vulkan/panvk_cmd_alloc.h
++++ b/src/panfrost/vulkan/panvk_cmd_alloc.h
+@@ -10,6 +10,11 @@
+ #include "panvk_macros.h"
+ #include "panvk_mempool.h"
+ 
++#include "util/u_atomic.h"
++
++/* Diagnostics: bytes allocated from command buffer pools (panvk_physical_device.c). */
++extern uint64_t panvk_cmd_alloc_bytes;
++
+ static inline struct pan_ptr
+ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
+                           struct panvk_pool *pool,
+@@ -18,6 +23,8 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
+    if (!info.size)
+       return (struct pan_ptr){0};
+ 
++   p_atomic_add(&panvk_cmd_alloc_bytes, info.size);
++
+    struct pan_ptr ptr =
+       pan_pool_alloc_aligned(&pool->base, info.size, info.alignment);
+ 
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 7c1536e..ef4fe73 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -153,6 +153,10 @@ get_drm_device_ids(struct panvk_physical_device *device,
+    return VK_SUCCESS;
+ }
+ 
++/* Diagnostics counters, read by the GPU log in jm/panvk_vX_gpu_queue.c. */
++uint32_t pan_jc_job_counts[16];
++uint64_t panvk_cmd_alloc_bytes;
++
+ /* Diagnostics: how the disk cache directory was chosen, read by the shader compile log. */
+ char panvk_disk_cache_info[600] = "ENABLE_SHADER_CACHE or Android disk cache not built in";
+ 
