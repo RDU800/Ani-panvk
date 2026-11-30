@@ -1,0 +1,97 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 8b887c1..ec08acc 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -39,6 +39,9 @@
+ 
+ #include "util/log.h"
+ #include "util/u_atomic.h"
++
++#include <errno.h>
++#include <sys/mman.h>
+ #include "util/os_time.h"
+ #include "util/simple_mtx.h"
+ #include "vk_log.h"
+@@ -164,6 +167,39 @@ panvk_gpu_stats_done(struct panvk_device *dev, int64_t t_submit)
+            (double)elapsed / 1e9, (unsigned long long)submits, busy, avg_ms, max_ms);
+ }
+ 
++/* Is this address inside a mapping of this process? The kbase BOs are mapped at the same
++ * address for the CPU and the GPU, so a pointer in a job that no mapping covers is one the GPU
++ * cannot read either. msync() reports ENOMEM for an unmapped range and does nothing otherwise. */
++static bool
++panvk_probe_mapped(uint64_t addr)
++{
++   const uint64_t page = 4096;
++   return msync((void *)(uintptr_t)(addr & ~(page - 1)), page, MS_ASYNC) == 0 ||
++          errno != ENOMEM;
++}
++
++/* Print the words of a job that did not run, with a mapped (M) / unmapped (U) mark on every
++ * value that looks like a pointer, so the one the job manager choked on stands out. */
++static void
++panvk_log_job_words(const char *what, const uint32_t *w)
++{
++   char line[900];
++   int n = snprintf(line, sizeof(line), "panvk: kbase %s job:", what);
++
++   for (unsigned i = 0; i < 48 && n < (int)sizeof(line) - 48; i += 2) {
++      uint64_t q = (uint64_t)w[i] | ((uint64_t)w[i + 1] << 32);
++      if (!q)
++         continue;
++      if (q >= 0x100000000ull && q < 0x1000000000000ull)
++         n += snprintf(line + n, sizeof(line) - n, " +%x:%llx%c", i * 4,
++                       (unsigned long long)q, panvk_probe_mapped(q) ? 'M' : 'U');
++      else
++         n += snprintf(line + n, sizeof(line) - n, " +%x:%llx", i * 4,
++                       (unsigned long long)q);
++   }
++   mesa_loge("%s", line);
++}
++
+ /* Diagnostics: one line per failed submission (the first 20, then every 25th) through the Vulkan
+  * debug messenger, which the emulator logs show and logcat is not needed for. The Mali-G52
+  * failures seen so far stop a chain before ANY job of it ran, so what matters is whether the
+@@ -186,21 +222,28 @@ panvk_kbase_log_fault_summary(struct panvk_device *dev, struct panvk_cmd_buffer
+    unsigned bad_job = 0, bad_njobs = 0, bad_type = 0, bad_status = 0;
+    uint32_t head0 = 0, head4 = 0, head5 = 0;
+    uint64_t head_next = 0;
++   const uint32_t *bad_w = NULL, *prev_w = NULL;
+ 
+    for (uint32_t j = 0; j < nr_cmdbufs; ++j) {
+       list_for_each_entry(struct panvk_batch, batch, &cmdbufs[j]->batches, node) {
+          unsigned done = 0, k = 0, njobs = 0;
+          int first_nd = -1;
+          unsigned nd_type = 0, nd_status = 0;
++         const uint32_t *last_w = NULL;
+          util_dynarray_foreach(&batch->jobs, void *, job) {
+             const uint32_t *w = *job;
+             if (w[0] == 1)
+                done++;
+             else if (first_nd < 0) {
++               if (first_bad < 0) {
++                  bad_w = w;
++                  prev_w = last_w;
++               }
+                first_nd = k;
+                nd_type = (w[4] >> 1) & 0x7f;
+                nd_status = w[0];
+             }
++            last_w = w;
+             k++;
+             njobs++;
+          }
+@@ -241,6 +284,13 @@ panvk_kbase_log_fault_summary(struct panvk_device *dev, struct panvk_cmd_buffer
+            __atomic_load_n(&pan_kmod_kbase_bad_events, __ATOMIC_RELAXED), batches, all_done,
+            none_ran, partial, first_bad, bad_njobs, bad_job, bad_type, bad_status, head0, head4,
+            head5, (unsigned long long)head_next);
++
++   if (n <= 6 || !(n % 100)) {
++      if (bad_w)
++         panvk_log_job_words("failed", bad_w);
++      if (prev_w)
++         panvk_log_job_words("previous", prev_w);
++   }
+ }
+ 
+ /* What a kbase submission still has to do once the GPU is done with it. */
