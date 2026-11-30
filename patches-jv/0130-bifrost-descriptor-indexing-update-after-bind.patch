@@ -1,0 +1,191 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index 6047c4c..7fb4dad 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -344,6 +344,12 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+    for (uint32_t s = 0; s < ARRAY_SIZE(desc_state->sets); s++) {
+       if (desc_state->sets[s] && !desc_state->sets[s]->descs.host)
+          return false;
++      /* Update-after-bind: the set may change between recording and execution, so the copy
++       * has to be the GPU job, which reads it when it runs. */
++      if (desc_state->sets[s] && desc_state->sets[s]->layout &&
++          (desc_state->sets[s]->layout->flags &
++           VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT))
++         return false;
+    }
+ 
+    const uint32_t *lim = ci->desc_copy.limits;
+@@ -437,7 +443,11 @@ panvk_meta_desc_copy_rsd(struct panvk_device *dev)
+ 
+    nir_def *desc_copy_id =
+       nir_channel(&b, nir_load_global_invocation_id(&b, 32), 0);
++   /* The job is rounded up to whole workgroups, so the last threads are past the map. */
++   nir_push_if(&b, nir_ult(&b, desc_copy_id,
++                           get_input_field(&b, desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1])));
+    single_desc_copy(&b, desc_copy_id);
++   nir_pop_if(&b, NULL);
+    PAN_NIR_SET_BLAKE3_INTERNAL(b.shader, &key);
+ 
+    struct pan_compile_inputs inputs = {
+@@ -544,19 +554,21 @@ panvk_per_arch(meta_get_copy_desc_job)(
+    if (!job_desc->gpu)
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ 
+-   /* Given the per-stage max descriptors limit, we should never
+-    * reach the workgroup dimension limit. */
++   /* The copy count can reach the thousands (a bindless texture array), more than one
++    * workgroup holds (1024 threads): groups of up to 256 threads, the shader guards the tail. */
+    uint32_t copy_count =
+-      copy_info.desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
++      MAX2(copy_info.desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1], 1);
++   const uint32_t local_size = MIN2(copy_count, 256);
++   const uint32_t num_groups = DIV_ROUND_UP(copy_count, local_size);
+ 
+-   assert(copy_count - 1 < BITFIELD_MASK(10));
++   assert(local_size - 1 < BITFIELD_MASK(10));
+ 
+    pan_pack_work_groups_compute(
+-      pan_section_ptr(job_desc->cpu, COMPUTE_JOB, INVOCATION), 1, 1, 1,
+-      copy_count, 1, 1, false, false);
++      pan_section_ptr(job_desc->cpu, COMPUTE_JOB, INVOCATION), num_groups, 1, 1,
++      local_size, 1, 1, false, false);
+ 
+    pan_section_pack(job_desc->cpu, COMPUTE_JOB, PARAMETERS, cfg) {
+-      cfg.job_task_split = util_logbase2_ceil(copy_count + 1) +
++      cfg.job_task_split = util_logbase2_ceil(local_size + 1) +
+                            util_logbase2_ceil(1 + 1) +
+                            util_logbase2_ceil(1 + 1);
+    }
+diff --git a/src/panfrost/vulkan/panvk_shader.h b/src/panfrost/vulkan/panvk_shader.h
+index d762a52..e95a55c 100644
+--- a/src/panfrost/vulkan/panvk_shader.h
++++ b/src/panfrost/vulkan/panvk_shader.h
+@@ -35,8 +35,10 @@ extern const struct vk_device_shader_ops panvk_per_arch(device_shader_ops);
+ /* We could theoretically use the MAX_PER_SET values here (except for UBOs
+  * where we're really limited to 256 on the shader side), but on Bifrost we
+  * have to copy some tables around, which comes at an extra memory/processing
+- * cost, so let's pick something smaller. */
+-#define MAX_PER_STAGE_SAMPLED_IMAGES 256
++ * cost, so let's pick something smaller. Sampled images are the exception: a
++ * bindless renderer declares one big array (8192 entries and up), and only the
++ * arrays a shader really indexes are copied. */
++#define MAX_PER_STAGE_SAMPLED_IMAGES 16384
+ #define MAX_PER_STAGE_SAMPLERS 128
+ #define MAX_PER_STAGE_UNIFORM_BUFFERS MAX_PER_SET_UNIFORM_BUFFERS
+ #define MAX_PER_STAGE_STORAGE_BUFFERS 64
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index da5317c..28d39ec 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -171,7 +171,7 @@ panvk_per_arch(get_physical_device_extensions)(
+       .EXT_display_control = true,
+ #endif
+       .EXT_descriptor_heap = PAN_ARCH >= 9,
+-      .EXT_descriptor_indexing = PAN_ARCH >= 9,
++      .EXT_descriptor_indexing = true,
+       .EXT_dynamic_rendering_unused_attachments = true,
+       .EXT_extended_dynamic_state = true,
+       .EXT_extended_dynamic_state2 = true,
+@@ -434,10 +434,11 @@ panvk_per_arch(get_physical_device_features)(
+        * Arm driver on a Mali-G52 offers shaderFloat16. */
+       .shaderFloat16 = PAN_ARCH >= 7,
+       .shaderInt8 = true,
+-      /* In theory, update-after-bind is supported on bifrost, but the
+-       * descriptor limits would be too low for the descriptorIndexing feature.
+-       */
+-      .descriptorIndexing = PAN_ARCH >= 9,
++      /* Bifrost: update-after-bind is real. A set that uses it is never copied into the
++       * per-draw tables on the CPU while recording (copy_desc_on_cpu), the copy job reads it
++       * when the GPU runs, and the sampled image limit is raised to what bindless engines
++       * (Zandatsu's native renderer: 8192 textures) ask for. */
++      .descriptorIndexing = true,
+       .shaderInputAttachmentArrayDynamicIndexing = true,
+       .shaderUniformTexelBufferArrayDynamicIndexing = true,
+       .shaderStorageTexelBufferArrayDynamicIndexing = true,
+@@ -448,14 +449,14 @@ panvk_per_arch(get_physical_device_features)(
+       .shaderInputAttachmentArrayNonUniformIndexing = true,
+       .shaderUniformTexelBufferArrayNonUniformIndexing = true,
+       .shaderStorageTexelBufferArrayNonUniformIndexing = true,
+-      .descriptorBindingUniformBufferUpdateAfterBind = PAN_ARCH >= 9,
+-      .descriptorBindingSampledImageUpdateAfterBind = PAN_ARCH >= 9,
+-      .descriptorBindingStorageImageUpdateAfterBind = PAN_ARCH >= 9,
+-      .descriptorBindingStorageBufferUpdateAfterBind = PAN_ARCH >= 9,
+-      .descriptorBindingUniformTexelBufferUpdateAfterBind = PAN_ARCH >= 9,
+-      .descriptorBindingStorageTexelBufferUpdateAfterBind = PAN_ARCH >= 9,
+-      .descriptorBindingUpdateUnusedWhilePending = PAN_ARCH >= 9,
+-      .descriptorBindingPartiallyBound = PAN_ARCH >= 9,
++      .descriptorBindingUniformBufferUpdateAfterBind = true,
++      .descriptorBindingSampledImageUpdateAfterBind = true,
++      .descriptorBindingStorageImageUpdateAfterBind = true,
++      .descriptorBindingStorageBufferUpdateAfterBind = true,
++      .descriptorBindingUniformTexelBufferUpdateAfterBind = true,
++      .descriptorBindingStorageTexelBufferUpdateAfterBind = true,
++      .descriptorBindingUpdateUnusedWhilePending = true,
++      .descriptorBindingPartiallyBound = true,
+       .descriptorBindingVariableDescriptorCount = true,
+       .runtimeDescriptorArray = true,
+       .samplerFilterMinmax = PAN_ARCH >= 10,
+@@ -1181,10 +1182,9 @@ panvk_per_arch(get_physical_device_properties)(
+       .shaderRoundingModeRTZFloat16 = true,
+       .shaderRoundingModeRTZFloat32 = true,
+       .shaderRoundingModeRTZFloat64 = false,
+-      .maxUpdateAfterBindDescriptorsInAllPools =
+-         PAN_ARCH >= 9 ? UINT32_MAX : 0,
++      .maxUpdateAfterBindDescriptorsInAllPools = UINT32_MAX,
+       /* VK_EXT_descriptor_indexing */
+-      .maxUpdateAfterBindDescriptorsInAllPools = PAN_ARCH >= 9 ? UINT32_MAX : 0,
++      .maxUpdateAfterBindDescriptorsInAllPools = UINT32_MAX,
+       .shaderUniformBufferArrayNonUniformIndexingNative = false,
+       .shaderSampledImageArrayNonUniformIndexingNative = false,
+       .shaderStorageBufferArrayNonUniformIndexingNative = false,
+@@ -1193,35 +1193,35 @@ panvk_per_arch(get_physical_device_properties)(
+       .robustBufferAccessUpdateAfterBind = PAN_ARCH >= 9,
+       .quadDivergentImplicitLod = false,
+       .maxPerStageDescriptorUpdateAfterBindSamplers =
+-         PAN_ARCH >= 9 ? MAX_PER_STAGE_SAMPLERS : 0,
++         MAX_PER_STAGE_SAMPLERS,
+       .maxPerStageDescriptorUpdateAfterBindUniformBuffers =
+-         PAN_ARCH >= 9 ? MAX_PER_STAGE_UNIFORM_BUFFERS : 0,
++         MAX_PER_STAGE_UNIFORM_BUFFERS,
+       .maxPerStageDescriptorUpdateAfterBindStorageBuffers =
+-         PAN_ARCH >= 9 ? MAX_PER_STAGE_STORAGE_BUFFERS : 0,
++         MAX_PER_STAGE_STORAGE_BUFFERS,
+       .maxPerStageDescriptorUpdateAfterBindSampledImages =
+-         PAN_ARCH >= 9 ? MAX_PER_STAGE_SAMPLED_IMAGES : 0,
++         MAX_PER_STAGE_SAMPLED_IMAGES,
+       .maxPerStageDescriptorUpdateAfterBindStorageImages =
+-         PAN_ARCH >= 9 ? MAX_PER_STAGE_STORAGE_IMAGES : 0,
++         MAX_PER_STAGE_STORAGE_IMAGES,
+       .maxPerStageDescriptorUpdateAfterBindInputAttachments =
+-         PAN_ARCH >= 9 ? MAX_PER_STAGE_INPUT_ATTACHMENTS : 0,
++         MAX_PER_STAGE_INPUT_ATTACHMENTS,
+       .maxPerStageUpdateAfterBindResources =
+-         PAN_ARCH >= 9 ? MAX_PER_STAGE_RESOURCES : 0,
++         MAX_PER_STAGE_RESOURCES,
+       .maxDescriptorSetUpdateAfterBindSamplers =
+-         PAN_ARCH >= 9 ? MAX_PER_SET_SAMPLERS : 0,
++         MAX_PER_SET_SAMPLERS,
+       .maxDescriptorSetUpdateAfterBindUniformBuffers =
+-         PAN_ARCH >= 9 ? MAX_PER_SET_UNIFORM_BUFFERS : 0,
++         MAX_PER_SET_UNIFORM_BUFFERS,
+       .maxDescriptorSetUpdateAfterBindUniformBuffersDynamic =
+-         PAN_ARCH >= 9 ? MAX_DYNAMIC_UNIFORM_BUFFERS : 0,
++         MAX_DYNAMIC_UNIFORM_BUFFERS,
+       .maxDescriptorSetUpdateAfterBindStorageBuffers =
+-         PAN_ARCH >= 9 ? MAX_PER_SET_STORAGE_BUFFERS : 0,
++         MAX_PER_SET_STORAGE_BUFFERS,
+       .maxDescriptorSetUpdateAfterBindStorageBuffersDynamic =
+-         PAN_ARCH >= 9 ? MAX_DYNAMIC_STORAGE_BUFFERS : 0,
++         MAX_DYNAMIC_STORAGE_BUFFERS,
+       .maxDescriptorSetUpdateAfterBindSampledImages =
+-         PAN_ARCH >= 9 ? MAX_PER_SET_SAMPLED_IMAGES : 0,
++         MAX_PER_SET_SAMPLED_IMAGES,
+       .maxDescriptorSetUpdateAfterBindStorageImages =
+-         PAN_ARCH >= 9 ? MAX_PER_SET_STORAGE_IMAGES : 0,
++         MAX_PER_SET_STORAGE_IMAGES,
+       .maxDescriptorSetUpdateAfterBindInputAttachments =
+-         PAN_ARCH >= 9 ? MAX_PER_SET_INPUT_ATTACHMENTS : 0,
++         MAX_PER_SET_INPUT_ATTACHMENTS,
+       .supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT |
+                                     VK_RESOLVE_MODE_AVERAGE_BIT |
+                                     VK_RESOLVE_MODE_MIN_BIT |

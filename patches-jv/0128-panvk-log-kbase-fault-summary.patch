@@ -1,0 +1,140 @@
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 35e3a7c..de809b9 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -1544,6 +1544,11 @@ struct kbase_sub {
+    void *data;
+ };
+ 
++/* Diagnostics: the last event code of an atom that did not finish DONE, and how many did, for
++ * the driver to report through the Vulkan debug messenger (the mesa_loge below is logcat only). */
++uint32_t pan_kmod_kbase_last_bad_event;
++uint32_t pan_kmod_kbase_bad_events;
++
+ static struct kbase_queue *
+ kbase_queue(struct pan_kmod_dev *dev)
+ {
+@@ -1603,6 +1608,9 @@ kbase_event_thread(void *arg)
+                   q->fence_warned = true;
+                }
+             } else {
++               __atomic_store_n(&pan_kmod_kbase_last_bad_event, ev[i].event_code,
++                                __ATOMIC_RELAXED);
++               __atomic_add_fetch(&pan_kmod_kbase_bad_events, 1, __ATOMIC_RELAXED);
+                mesa_loge("kbase: atom %u finished with event code %u, not DONE", an,
+                          ev[i].event_code);
+                sub->ok = false;
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.h b/src/panfrost/lib/kmod/kbase_kmod.h
+index c2a915f..a5986a5 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.h
++++ b/src/panfrost/lib/kmod/kbase_kmod.h
+@@ -81,6 +81,10 @@ struct util_sync_provider *pan_kmod_kbase_sync_provider(void);
+  * all run, or -1 when there is nothing to wait for. done, if set, is called on the kmod's event
+  * thread when every atom has reported, with ok false if one faulted. Returns the submission's
+  * sequence number, or 0 when the kernel refused it (done is not called then). */
++/* Diagnostics, see kbase_kmod.c. */
++extern uint32_t pan_kmod_kbase_last_bad_event;
++extern uint32_t pan_kmod_kbase_bad_events;
++
+ typedef void (*pan_kmod_kbase_done_cb)(void *data, bool ok);
+ uint64_t pan_kmod_kbase_submit_async(struct pan_kmod_dev *dev,
+                                      const struct pan_kmod_kbase_atom *atoms, unsigned nr_atoms,
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 9b8779a..db55186 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -38,6 +38,7 @@
+ #include "util/u_sync_provider.h"
+ 
+ #include "util/log.h"
++#include "util/u_atomic.h"
+ #include "util/os_time.h"
+ #include "util/simple_mtx.h"
+ #include "vk_log.h"
+@@ -163,6 +164,78 @@ panvk_gpu_stats_done(struct panvk_device *dev, int64_t t_submit)
+            (double)elapsed / 1e9, (unsigned long long)submits, busy, avg_ms, max_ms);
+ }
+ 
++/* Diagnostics: one line per failed submission (the first 20, then every 25th) through the Vulkan
++ * debug messenger, which the emulator logs show and logcat is not needed for. The Mali-G52
++ * failures seen so far stop a chain before ANY job of it ran, so what matters is whether the
++ * first job header reads back intact, where it points, and which event code kbase got. Codes:
++ * 0x42 job read fault (the job manager could not read a job), 0x43 write fault, 0x04 terminated
++ * (a job cancelled behind a failed one), 0x60 out of memory. */
++static void
++panvk_kbase_log_fault_summary(struct panvk_device *dev, struct panvk_cmd_buffer *const *cmdbufs,
++                              unsigned nr_cmdbufs)
++{
++   static uint32_t nr_failed;
++   const uint32_t n = p_atomic_inc_return(&nr_failed);
++   if (n > 20 && (n % 25))
++      return;
++
++   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
++
++   unsigned batches = 0, none_ran = 0, partial = 0, all_done = 0;
++   int first_bad = -1;
++   unsigned bad_job = 0, bad_njobs = 0, bad_type = 0, bad_status = 0;
++   uint32_t head0 = 0, head4 = 0, head5 = 0;
++   uint64_t head_next = 0;
++
++   for (uint32_t j = 0; j < nr_cmdbufs; ++j) {
++      list_for_each_entry(struct panvk_batch, batch, &cmdbufs[j]->batches, node) {
++         unsigned done = 0, k = 0, njobs = 0;
++         int first_nd = -1;
++         unsigned nd_type = 0, nd_status = 0;
++         util_dynarray_foreach(&batch->jobs, void *, job) {
++            const uint32_t *w = *job;
++            if (w[0] == 1)
++               done++;
++            else if (first_nd < 0) {
++               first_nd = k;
++               nd_type = (w[4] >> 1) & 0x7f;
++               nd_status = w[0];
++            }
++            k++;
++            njobs++;
++         }
++         if (done == njobs)
++            all_done++;
++         else if (done == 0)
++            none_ran++;
++         else
++            partial++;
++         if (done != njobs && first_bad < 0) {
++            first_bad = batches;
++            bad_job = first_nd;
++            bad_njobs = njobs;
++            bad_type = nd_type;
++            bad_status = nd_status;
++            const uint32_t *h = *util_dynarray_element(&batch->jobs, void *, 0);
++            head0 = h[0];
++            head4 = h[4];
++            head5 = h[5];
++            head_next = (uint64_t)h[6] | ((uint64_t)h[7] << 32);
++         }
++         batches++;
++      }
++   }
++
++   vk_logw(VK_LOG_OBJS(vk_device_to_handle(&dev->vk)),
++           "panvk: kbase fault #%u: event 0x%x (%u bad atoms so far), %u batches: %u all done, "
++           "%u none ran, %u partial; first bad batch %d has %u jobs, first not done is job %u "
++           "type %u status 0x%x; its first job header: status 0x%x w4 0x%x deps 0x%x next 0x%llx",
++           n, __atomic_load_n(&pan_kmod_kbase_last_bad_event, __ATOMIC_RELAXED),
++           __atomic_load_n(&pan_kmod_kbase_bad_events, __ATOMIC_RELAXED), batches, all_done,
++           none_ran, partial, first_bad, bad_njobs, bad_job, bad_type, bad_status, head0, head4,
++           head5, (unsigned long long)head_next);
++}
++
+ /* What a kbase submission still has to do once the GPU is done with it. */
+ struct panvk_kbase_done {
+    struct panvk_gpu_queue *queue;
+@@ -184,6 +257,7 @@ panvk_kbase_submit_done(void *data, bool ok)
+ 
+    if (!ok) {
+       mesa_loge("panvk: the kbase submission did not complete");
++      panvk_kbase_log_fault_summary(dev, d->cmdbufs, d->nr_cmdbufs);
+       panvk_kbase_report_faults(dev, d->cmdbufs, d->nr_cmdbufs);
+    }
+ 

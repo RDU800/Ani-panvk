@@ -1,0 +1,18 @@
+diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
+index e711743..2f56725 100644
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -66,6 +66,13 @@ panvk_debug_init_once(void)
+ {
+    panvk_debug =
+       parse_debug_string(os_get_option("PANVK_DEBUG"), panvk_debug_options);
++
++   /* Experiment: no CPU-cached (write-back) mappings at all. Every BO is mapped uncached, so
++    * there is no CPU cache for the GPU to miss and the HOST_CACHED, non-coherent memory type
++    * is not exposed. If the HDR / dynamic-rendering-local-read examples and the Zandatsu
++    * job read faults go away with this, the cause is CPU cache maintenance; if nothing
++    * changes, that whole class is ruled out and the patch can be dropped. */
++   panvk_debug |= PANVK_DEBUG_NO_WB_MMAP;
+ }
+ 
+ static void
