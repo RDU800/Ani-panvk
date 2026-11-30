@@ -1,0 +1,205 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index c6e2521..fd1767e 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -169,6 +169,20 @@ struct panvk_cmd_buffer {
+       /* Tiler jobs of the last draws, not in the chain yet. */
+       struct panvk_pending_tiler pending_tilers[PANVK_TILER_LAG];
+       unsigned pending_tiler_count;
++
++      /* The per-draw descriptor tables of shaders that index a big texture array (a bindless
++       * renderer's 8192 entries), kept for the draws after the one that built them: the tables
++       * (and the GPU job that fills them) cost hundreds of KiB each, and a draw usually changes
++       * only the shader. Found by the stage, the content of the shader's copy map and the sets
++       * it reads; reset with the rest of the state (jm/panvk_vX_cmd_draw.c). */
++#define PANVK_DESC_TABLE_CACHE_SIZE 8
++      struct panvk_desc_table_cache_entry {
++         uint64_t key;
++         uint32_t stage;
++         uint64_t sets[MAX_SETS];
++         struct panvk_shader_desc_state desc;
++      } desc_table_cache[PANVK_DESC_TABLE_CACHE_SIZE];
++      unsigned desc_table_cache_next;
+ #endif
+ #if PAN_ARCH == 9
+       /* What the last draw built, reused by the next one while the state it came from has not
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index 1b000bc..51ced66 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -1593,6 +1593,85 @@ panvk_cmd_prepare_draw_link_shaders(struct panvk_cmd_buffer *cmd)
+    return VK_SUCCESS;
+ }
+ 
++/* Descriptor tables of shaders with a big texture array, shared between the draws of a command
++ * buffer. A table built for one draw is valid for the next one that has the same copy map and
++ * reads the same sets: a bound set cannot change before the command buffer has executed
++ * (update-after-bind sets are copied by a GPU job, which reads them when it runs, after the
++ * job that built the table). Push sets are rewritten in place, dynamic buffers move with the
++ * offsets and images are patched per draw, so those shaders are left out. */
++#define PANVK_DESC_CACHE_MIN_TEXTURES 256
++
++static bool
++panvk_desc_table_cache_key(const struct panvk_cmd_buffer *cmdbuf,
++                           const struct panvk_shader_desc_info *info, uint64_t *key,
++                           uint64_t sets[MAX_SETS])
++{
++   if (info->others.count[PANVK_BIFROST_DESC_TABLE_TEXTURE] < PANVK_DESC_CACHE_MIN_TEXTURES ||
++       info->others.count[PANVK_BIFROST_DESC_TABLE_IMG] || info->dyn_ubos.count ||
++       info->dyn_ssbos.count)
++      return false;
++
++   const uint32_t *map = panvk_priv_mem_host_addr(info->others.map);
++   if (!map)
++      return false;
++
++   const struct panvk_descriptor_state *ds = &cmdbuf->state.gfx.desc_state;
++   uint64_t h = 0x9e3779b97f4a7c15ull;
++   uint32_t total = 0;
++
++   for (uint32_t t = 0; t < PANVK_BIFROST_DESC_TABLE_COUNT; t++) {
++      total += info->others.count[t];
++      h = (h ^ info->others.count[t]) * 0x100000001b3ull;
++   }
++
++   for (uint32_t i = 0; i < MAX_SETS; i++) {
++      sets[i] = 0;
++      if (!(info->used_set_mask & BITFIELD_BIT(i)))
++         continue;
++      const struct panvk_descriptor_set *set = ds->sets[i];
++      if (!set || ds->push_sets[i] == set || !set->descs.dev)
++         return false;
++      sets[i] = set->descs.dev;
++   }
++
++   for (uint32_t i = 0; i < total; i++) {
++      h = (h ^ map[i]) * 0x100000001b3ull;
++      h ^= h >> 29;
++   }
++
++   *key = h | 1;
++   return true;
++}
++
++static const struct panvk_shader_desc_state *
++panvk_desc_table_cache_find(const struct panvk_cmd_buffer *cmdbuf, uint32_t stage, uint64_t key,
++                            const uint64_t sets[MAX_SETS])
++{
++   for (uint32_t i = 0; i < PANVK_DESC_TABLE_CACHE_SIZE; i++) {
++      const struct panvk_desc_table_cache_entry *e = &cmdbuf->state.desc_table_cache[i];
++
++      if (e->key == key && e->stage == stage &&
++          !memcmp(e->sets, sets, sizeof(e->sets)))
++         return &e->desc;
++   }
++   return NULL;
++}
++
++static void
++panvk_desc_table_cache_add(struct panvk_cmd_buffer *cmdbuf, uint32_t stage, uint64_t key,
++                           const uint64_t sets[MAX_SETS],
++                           const struct panvk_shader_desc_state *desc)
++{
++   struct panvk_desc_table_cache_entry *e =
++      &cmdbuf->state.desc_table_cache[cmdbuf->state.desc_table_cache_next++ %
++                                      PANVK_DESC_TABLE_CACHE_SIZE];
++
++   e->key = key;
++   e->stage = stage;
++   memcpy(e->sets, sets, sizeof(e->sets));
++   e->desc = *desc;
++}
++
+ static VkResult
+ prepare_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+ {
+@@ -1687,7 +1766,22 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+          return result;
+    }
+ 
++   bool vs_tables_cached = false;
++   uint64_t vs_cache_key = 0, vs_cache_sets[MAX_SETS];
++
+    if (gfx_state_dirty(cmdbuf, DESC_STATE) || gfx_state_dirty(cmdbuf, VS)) {
++      if (panvk_desc_table_cache_key(cmdbuf, vs_desc_info, &vs_cache_key, vs_cache_sets)) {
++         const struct panvk_shader_desc_state *hit =
++            panvk_desc_table_cache_find(cmdbuf, 0, vs_cache_key, vs_cache_sets);
++         if (hit) {
++            *vs_desc_state = *hit;
++            vs_tables_cached = true;
++         }
++      }
++   }
++
++   if (!vs_tables_cached &&
++       (gfx_state_dirty(cmdbuf, DESC_STATE) || gfx_state_dirty(cmdbuf, VS))) {
+       result = panvk_per_arch(cmd_prepare_shader_desc_tables)(
+          cmdbuf, desc_state, vs_desc_info, false, vs_desc_state);
+       if (result != VK_SUCCESS)
+@@ -1704,11 +1798,15 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+     */
+    panvk_draw_prepare_attributes(cmdbuf, draw);
+ 
+-   if (gfx_state_dirty(cmdbuf, DESC_STATE) || gfx_state_dirty(cmdbuf, VS) ||
+-       draw->vs_img_tables_new) {
++   if (!vs_tables_cached &&
++       (gfx_state_dirty(cmdbuf, DESC_STATE) || gfx_state_dirty(cmdbuf, VS) ||
++        draw->vs_img_tables_new)) {
+       result = panvk_draw_prepare_vs_copy_desc_job(cmdbuf, draw);
+       if (result != VK_SUCCESS)
+          return result;
++
++      if (vs_cache_key)
++         panvk_desc_table_cache_add(cmdbuf, 0, vs_cache_key, vs_cache_sets, vs_desc_state);
+    }
+ 
+    if (gfx_state_dirty(cmdbuf, DESC_STATE) || gfx_state_dirty(cmdbuf, FS)) {
+@@ -1716,19 +1814,37 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+          /* No need to setup the FS desc tables if the FS is not executed. */
+          memset(fs_desc_state, 0, sizeof(*fs_desc_state));
+       } else {
+-         result = panvk_per_arch(cmd_prepare_shader_desc_tables)(
+-            cmdbuf, desc_state, fs_desc_info, true, fs_desc_state);
+-         if (result != VK_SUCCESS)
+-            return result;
++         uint64_t fs_cache_key = 0, fs_cache_sets[MAX_SETS];
++         bool fs_tables_cached = false;
++
++         if (panvk_desc_table_cache_key(cmdbuf, fs_desc_info, &fs_cache_key, fs_cache_sets)) {
++            const struct panvk_shader_desc_state *hit =
++               panvk_desc_table_cache_find(cmdbuf, 1, fs_cache_key, fs_cache_sets);
++            if (hit) {
++               *fs_desc_state = *hit;
++               fs_tables_cached = true;
++            }
++         }
+ 
+-         result = panvk_per_arch(cmd_prepare_dyn_ssbos)(
+-            cmdbuf, desc_state, fs_desc_info, fs_desc_state);
+-         if (result != VK_SUCCESS)
+-            return result;
++         if (!fs_tables_cached) {
++            result = panvk_per_arch(cmd_prepare_shader_desc_tables)(
++               cmdbuf, desc_state, fs_desc_info, true, fs_desc_state);
++            if (result != VK_SUCCESS)
++               return result;
+ 
+-         result = panvk_draw_prepare_fs_copy_desc_job(cmdbuf, draw);
+-         if (result != VK_SUCCESS)
+-            return result;
++            result = panvk_per_arch(cmd_prepare_dyn_ssbos)(
++               cmdbuf, desc_state, fs_desc_info, fs_desc_state);
++            if (result != VK_SUCCESS)
++               return result;
++
++            result = panvk_draw_prepare_fs_copy_desc_job(cmdbuf, draw);
++            if (result != VK_SUCCESS)
++               return result;
++
++            if (fs_cache_key)
++               panvk_desc_table_cache_add(cmdbuf, 1, fs_cache_key, fs_cache_sets,
++                                          fs_desc_state);
++         }
+       }
+    }
+ 
