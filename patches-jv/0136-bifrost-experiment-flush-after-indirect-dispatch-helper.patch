@@ -1,0 +1,56 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+index 7f1ae5a..d8a95da 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+@@ -125,6 +125,41 @@ panvk_per_arch(jm_pack_compute_payload)(void *job,
+ }
+ #endif
+ 
++/* A cache flush job after the helper of an indirect dispatch (the same job the tessellation
++ * helpers in jm/panvk_vX_cmd_draw.c get when PANVK_FLUSH_JOBS is on, which no app can set).
++ * The helper patches the dispatch job in memory and the job manager reads that job next; on
++ * the Mali-G52 every submission that failed to start a job did so on the job after such a
++ * helper (the dispatch job, type patched to compute by the helper, never ran). Experiment:
++ * clean the caches between the two. */
++#if PAN_ARCH <= 7
++static unsigned
++emit_indirect_dispatch_flush_job(struct panvk_cmd_buffer *cmdbuf, unsigned dep_job_id)
++{
++   struct panvk_batch *batch = cmdbuf->cur_batch;
++   struct pan_ptr job = panvk_cmd_alloc_desc(cmdbuf, CACHE_FLUSH_JOB);
++
++   if (!job.gpu)
++      return dep_job_id;
++
++   pan_section_pack(job.cpu, CACHE_FLUSH_JOB, PAYLOAD, cfg) {
++      cfg.clean_shader_core_ls = true;
++      cfg.invalidate_shader_core_ls = true;
++      cfg.invalidate_shader_core_other = true;
++      cfg.job_manager_clean = true;
++      cfg.job_manager_invalidate = true;
++      cfg.tiler_clean = true;
++      cfg.tiler_invalidate = false;
++      cfg.l2_clean = true;
++      cfg.l2_invalidate = true;
++   }
++
++   util_dynarray_append(&batch->jobs, job.cpu);
++
++   return pan_jc_add_job(&batch->vtc_jc, MALI_JOB_TYPE_CACHE_FLUSH, true, true, dep_job_id, 0,
++                         &job, false);
++}
++#endif
++
+ static void
+ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+ {
+@@ -296,6 +331,9 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+          num_work_groups_x_sysval_addr, num_work_groups_y_sysval_addr,
+          num_work_groups_z_sysval_addr);
+       indirect_dep = batch->vtc_jc.job_index;
++#if PAN_ARCH <= 7
++      indirect_dep = emit_indirect_dispatch_flush_job(cmdbuf, indirect_dep);
++#endif
+    }
+ 
+    util_dynarray_append(&batch->jobs, job.cpu);
