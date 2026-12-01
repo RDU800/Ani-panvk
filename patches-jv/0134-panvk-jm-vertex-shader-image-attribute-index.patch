@@ -1,0 +1,20 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index 51ced66..0bda2a7 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -1530,9 +1530,14 @@ panvk_draw_prepare_vs_copy_desc_job(struct panvk_cmd_buffer *cmdbuf,
+    unsigned num_vbs = util_last_bit(vi->bindings_valid);
+    struct pan_ptr ptr;
+ 
++   /* The copy shader adds this to the image's attribute buffer index (j * 2 + offset in
++    * the CPU copy): it is the number of vertex-buffer slots, two per binding, not a byte
++    * offset. In bytes it pointed the image attributes of a vertex shader (storage images,
++    * texel buffers: vertex pulling) tens of slots past the end of the attribute buffer table,
++    * and the vertex job read past it. Found in the Kirin 990 PanVK series (its patch 0025). */
+    VkResult result = panvk_per_arch(meta_get_copy_desc_job)(
+       cmdbuf, vs_desc_info, &cmdbuf->state.gfx.desc_state, vs_desc_state,
+-      num_vbs * pan_size(ATTRIBUTE_BUFFER) * 2, &ptr);
++      num_vbs * 2, &ptr);
+    if (result != VK_SUCCESS)
+       return result;
+ 
