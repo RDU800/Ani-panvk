@@ -1,0 +1,24 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index 7fb4dad..416945e 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -344,12 +344,13 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+    for (uint32_t s = 0; s < ARRAY_SIZE(desc_state->sets); s++) {
+       if (desc_state->sets[s] && !desc_state->sets[s]->descs.host)
+          return false;
+-      /* Update-after-bind: the set may change between recording and execution, so the copy
+-       * has to be the GPU job, which reads it when it runs. */
+-      if (desc_state->sets[s] && desc_state->sets[s]->layout &&
+-          (desc_state->sets[s]->layout->flags &
+-           VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT))
+-         return false;
++      /* Experiment (it undoes the update-after-bind rule of 0130): copy on the CPU for update-
++       * after-bind sets too. Every submission that fails with a job read fault dies on a
++       * descriptor copy job of 256-thread workgroups, the one thing 0130 added to the
++       * draw path. With the copy done while recording, there is no such job. If the faults
++       * and the lost frames are gone with this, the copy job is the culprit; if not, it is
++       * not and this patch can be dropped. The price: a set updated after it was bound and
++       * before the submit is read as it was when recorded. */
+    }
+ 
+    const uint32_t *lim = ci->desc_copy.limits;
