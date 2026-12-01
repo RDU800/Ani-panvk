@@ -1,0 +1,58 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index ec08acc..b5a646c 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -212,8 +212,7 @@ panvk_kbase_log_fault_summary(struct panvk_device *dev, struct panvk_cmd_buffer
+ {
+    static uint32_t nr_failed;
+    const uint32_t n = p_atomic_inc_return(&nr_failed);
+-   if (n > 20 && (n % 25))
+-      return;
++   const bool print_summary = n <= 20 || !(n % 25);
+ 
+    pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
+ 
+@@ -269,14 +268,16 @@ panvk_kbase_log_fault_summary(struct panvk_device *dev, struct panvk_cmd_buffer
+       }
+    }
+ 
+-   mesa_loge("panvk: kbase fault #%u: event 0x%x (%u bad atoms so far), %u batches: %u all done, "
++   if (print_summary)
++      mesa_loge("panvk: kbase fault #%u: event 0x%x (%u bad atoms so far), %u batches: %u all done, "
+            "%u none ran, %u partial; first bad batch %d has %u jobs, first not done is job %u "
+            "type %u status 0x%x; its first job header: status 0x%x w4 0x%x deps 0x%x next 0x%llx",
+            n, __atomic_load_n(&pan_kmod_kbase_last_bad_event, __ATOMIC_RELAXED),
+            __atomic_load_n(&pan_kmod_kbase_bad_events, __ATOMIC_RELAXED), batches, all_done,
+            none_ran, partial, first_bad, bad_njobs, bad_job, bad_type, bad_status, head0, head4,
+            head5, (unsigned long long)head_next);
+-   vk_logw(VK_LOG_OBJS(vk_device_to_handle(&dev->vk)),
++   if (print_summary)
++      vk_logw(VK_LOG_OBJS(vk_device_to_handle(&dev->vk)),
+            "panvk: kbase fault #%u: event 0x%x (%u bad atoms so far), %u batches: %u all done, "
+            "%u none ran, %u partial; first bad batch %d has %u jobs, first not done is job %u "
+            "type %u status 0x%x; its first job header: status 0x%x w4 0x%x deps 0x%x next 0x%llx",
+@@ -285,7 +286,23 @@ panvk_kbase_log_fault_summary(struct panvk_device *dev, struct panvk_cmd_buffer
+            none_ran, partial, first_bad, bad_njobs, bad_job, bad_type, bad_status, head0, head4,
+            head5, (unsigned long long)head_next);
+ 
+-   if (n <= 6 || !(n % 100)) {
++   /* Print the words of the failed job (and the one before it) once for each shape of failure
++    * seen, not only for the first few: the failures come in a few fixed shapes (the first job of
++    * a small submission, a compute job in a batch of three) and each needs its own look. */
++   static uint32_t seen_shapes[16];
++   static unsigned nr_seen_shapes;
++   const uint32_t shape = (bad_type << 16) | (bad_njobs << 8) | bad_job;
++   bool is_new = true;
++   for (unsigned i = 0; i < nr_seen_shapes; i++)
++      is_new &= seen_shapes[i] != shape;
++   if (is_new && nr_seen_shapes < ARRAY_SIZE(seen_shapes))
++      seen_shapes[nr_seen_shapes++] = shape;
++   else
++      is_new = false;
++
++   if (is_new || !(n % 100)) {
++      mesa_loge("panvk: kbase failure shape type %u, %u jobs in the batch, job %u (first batch of "
++                "this shape in fault #%u)", bad_type, bad_njobs, bad_job, n);
+       if (bad_w)
+          panvk_log_job_words("failed", bad_w);
+       if (prev_w)
