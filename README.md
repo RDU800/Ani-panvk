@@ -1,3 +1,6 @@
+# Read this first
+
+Every new build isn't a massive list of patches. Instade 1 or 2, maybe 3 patches and having 3 is rare. basically, I add something. either to fix something or add a new feture or improve something and if it works. it stays in and if it dosen't, I remove it. If it dosen't do anything. I move on to the next patch. So..... this is targetting bifrost v7. I have a redmi 14c. Which uses a g81 ultra. ut has a g52 mc2. So, all of these are tested g52 mc2 gpu and is working. I don't have any other device and if you've got a issue. Well, point it out and I will look into it. I can't guarantee a fix immediately. But, I will get to it.
 # Ani-driver-V7
 A panvk driver for bifrost v7 architecture.
 Ok, work started on this project first as a malisx fork. after seeing the celling of that driver, I decided to go for the mesa route.
