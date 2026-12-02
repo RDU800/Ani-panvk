@@ -1,0 +1,20 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index b5a646c..783450b 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -332,7 +332,14 @@ panvk_kbase_submit_done(void *data, bool ok)
+    if (!ok) {
+       mesa_loge("panvk: the kbase submission did not complete");
+       panvk_kbase_log_fault_summary(dev, d->cmdbufs, d->nr_cmdbufs);
+-      panvk_kbase_report_faults(dev, d->cmdbufs, d->nr_cmdbufs);
++
++      /* The full dump is a line for every job of every batch of the submission (thousands of
++       * lines for one failure) and fills the 16 MiB logcat buffer within a minute, pushing the
++       * summary and the failed-job lines out of the export. The first three, then one in 500. */
++      static uint32_t nr_dumped;
++      const uint32_t dumped = p_atomic_inc_return(&nr_dumped);
++      if (dumped <= 3 || !(dumped % 500))
++         panvk_kbase_report_faults(dev, d->cmdbufs, d->nr_cmdbufs);
+    }
+ 
+    for (uint32_t j = 0; j < d->nr_cmdbufs; ++j) {

@@ -1,0 +1,178 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index 416945e..02e3c51 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -17,6 +17,7 @@
+ 
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
++#include "panvk_jm_stats.h"
+ #include "panvk_device.h"
+ #include "panvk_meta.h"
+ #include "panvk_shader.h"
+@@ -536,8 +537,16 @@ panvk_per_arch(meta_get_copy_desc_job)(
+       copy_info.tables[i] = shader_desc_state->tables[i];
+    }
+ 
+-   if (copy_desc_on_cpu(desc_info, desc_state, shader_desc_state, &copy_info))
++   const uint32_t entries = copy_info.desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
++
++   if (copy_desc_on_cpu(desc_info, desc_state, shader_desc_state, &copy_info)) {
++      PANVK_JM_STAT(COPY_CPU);
++      PANVK_JM_STAT_ADD(COPY_ENTRIES_CPU, entries);
+       return VK_SUCCESS;
++   }
++
++   PANVK_JM_STAT(COPY_DESC_JOB);
++   PANVK_JM_STAT_ADD(COPY_ENTRIES_GPU, entries);
+ 
+    uint64_t desc_copy_rsd = panvk_meta_desc_copy_rsd(dev);
+    if (!desc_copy_rsd)
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+index d8a95da..672aa02 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+@@ -15,6 +15,7 @@
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
++#include "panvk_jm_stats.h"
+ #include "panvk_cmd_desc_state.h"
+ #include "panvk_cmd_precomp.h"
+ #include "panvk_device.h"
+@@ -331,6 +332,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+          num_work_groups_x_sysval_addr, num_work_groups_y_sysval_addr,
+          num_work_groups_z_sysval_addr);
+       indirect_dep = batch->vtc_jc.job_index;
++      PANVK_JM_STAT(INDIRECT_DISPATCH);
+ #if PAN_ARCH <= 7
+       indirect_dep = emit_indirect_dispatch_flush_job(cmdbuf, indirect_dep);
+ #endif
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index 0bda2a7..fec1b81 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -15,6 +15,7 @@
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
++#include "panvk_jm_stats.h"
+ #include "panvk_cmd_desc_state.h"
+ #include "panvk_cmd_draw.h"
+ #include "panvk_cmd_meta.h"
+@@ -2100,6 +2101,7 @@ emit_gs_job(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw,
+             unsigned dep_job_id, const struct panvk_shader *gs_shader, uint64_t tess_params,
+             uint64_t tess_count, const struct tess_gs_io *tio)
+ {
++   PANVK_JM_STAT(GS_JOB);
+    struct panvk_batch *batch = cmdbuf->cur_batch;
+    const struct panvk_shader_variant *gs = panvk_shader_only_variant(gs_shader);
+ 
+@@ -2310,6 +2312,7 @@ static unsigned
+ emit_tess_jobs(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw,
+                unsigned dep_job_id, uint64_t *params_out, uint64_t *count_out)
+ {
++   PANVK_JM_STAT(TESS_DRAW);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_batch *batch = cmdbuf->cur_batch;
+    const struct panvk_shader_variant *tcs =
+@@ -2586,6 +2589,7 @@ emit_emulation_jobs(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *dra
+ static void
+ emit_xfb_jobs(struct panvk_cmd_buffer *cmdbuf, unsigned dep_job_id)
+ {
++   PANVK_JM_STAT(XFB_DRAW);
+    struct panvk_batch *batch = cmdbuf->cur_batch;
+    const struct panvk_shader_variant *gs =
+       panvk_shader_only_variant(cmdbuf->state.gfx.gs.shader);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 783450b..7c898f1 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -14,6 +14,7 @@
+ #include "decode.h"
+ 
+ #include "panvk_cmd_buffer.h"
++#include "panvk_jm_stats.h"
+ #include "panvk_device.h"
+ #include "panvk_entrypoints.h"
+ #include "panvk_event.h"
+@@ -167,6 +168,32 @@ panvk_gpu_stats_done(struct panvk_device *dev, int64_t t_submit)
+            (double)elapsed / 1e9, (unsigned long long)submits, busy, avg_ms, max_ms);
+ }
+ 
++uint32_t panvk_per_arch(jm_stats)[PANVK_JM_STAT_COUNT];
++
++/* Once a second, the jobs the draw and dispatch paths created by cause (panvk_jm_stats.h). */
++static void
++panvk_log_jm_stats(void)
++{
++   static int64_t last_ns;
++   const int64_t now = os_time_get_nano();
++
++   if (now - last_ns < 1000000000ll)
++      return;
++   last_ns = now;
++
++   uint32_t v[PANVK_JM_STAT_COUNT];
++   for (unsigned i = 0; i < PANVK_JM_STAT_COUNT; i++)
++      v[i] = __atomic_exchange_n(&panvk_per_arch(jm_stats)[i], 0, __ATOMIC_RELAXED);
++
++   mesa_logi("panvk: jobs by cause in 1 s: gpu descriptor copy %u (%u descriptors), cpu descriptor "
++             "copy %u (%u descriptors), geometry shader %u, tessellation draws %u, transform "
++             "feedback draws %u, indirect dispatch %u",
++             v[PANVK_JM_STAT_COPY_DESC_JOB], v[PANVK_JM_STAT_COPY_ENTRIES_GPU],
++             v[PANVK_JM_STAT_COPY_CPU], v[PANVK_JM_STAT_COPY_ENTRIES_CPU],
++             v[PANVK_JM_STAT_GS_JOB], v[PANVK_JM_STAT_TESS_DRAW], v[PANVK_JM_STAT_XFB_DRAW],
++             v[PANVK_JM_STAT_INDIRECT_DISPATCH]);
++}
++
+ /* Is this address inside a mapping of this process? The kbase BOs are mapped at the same
+  * address for the CPU and the GPU, so a pointer in a job that no mapping covers is one the GPU
+  * cannot read either. msync() reports ENOMEM for an unmapped range and does nothing otherwise. */
+@@ -324,6 +351,7 @@ struct panvk_kbase_done {
+ static void
+ panvk_kbase_submit_done(void *data, bool ok)
+ {
++   panvk_log_jm_stats();
+    struct panvk_kbase_done *d = data;
+    struct panvk_device *dev = to_panvk_device(d->queue->vk.base.device);
+ 
+diff --git a/src/panfrost/vulkan/panvk_jm_stats.h b/src/panfrost/vulkan/panvk_jm_stats.h
+new file mode 100644
+index 0000000..1a9b071
+--- /dev/null
++++ b/src/panfrost/vulkan/panvk_jm_stats.h
+@@ -0,0 +1,33 @@
++/*
++ * Diagnostics: how many jobs of each cause the draw and dispatch paths create, printed once a
++ * second from the submission completion (jm/panvk_vX_gpu_queue.c). The "jobs" line of patch
++ * 0127 counts jobs by hardware type; many compute jobs per draw can be the descriptor copy, the
++ * geometry shader or tessellation emulation, transform feedback or an indirect dispatch, and which
++ * one decides what to fix.
++ */
++#ifndef PANVK_JM_STATS_H
++#define PANVK_JM_STATS_H
++
++#include <stdint.h>
++
++#include "panvk_macros.h"
++
++enum panvk_jm_stat {
++   PANVK_JM_STAT_COPY_DESC_JOB, /* GPU descriptor copy (the CPU copy creates none) */
++   PANVK_JM_STAT_GS_JOB,        /* geometry shader emulation, per draw */
++   PANVK_JM_STAT_TESS_DRAW,     /* tessellation emulation, per draw */
++   PANVK_JM_STAT_XFB_DRAW,      /* transform feedback emulation, per draw */
++   PANVK_JM_STAT_INDIRECT_DISPATCH,
++   PANVK_JM_STAT_COPY_CPU,         /* descriptor copies done on the CPU while recording */
++   PANVK_JM_STAT_COPY_ENTRIES_CPU, /* descriptors those copied, all tables of the stage */
++   PANVK_JM_STAT_COPY_ENTRIES_GPU, /* descriptors the GPU copy jobs copy */
++   PANVK_JM_STAT_COUNT,
++};
++
++extern uint32_t panvk_per_arch(jm_stats)[PANVK_JM_STAT_COUNT];
++
++#define PANVK_JM_STAT_ADD(what, n)                                                                 \
++   __atomic_add_fetch(&panvk_per_arch(jm_stats)[PANVK_JM_STAT_##what], (n), __ATOMIC_RELAXED)
++#define PANVK_JM_STAT(what) PANVK_JM_STAT_ADD(what, 1)
++
++#endif
