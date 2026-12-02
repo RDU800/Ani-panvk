@@ -1,0 +1,77 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index 02e3c51..7765364 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -337,21 +337,31 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+       return false;
+ 
+    for (uint32_t t = 0; t < PANVK_BIFROST_DESC_TABLE_COUNT; t++) {
+-      if (desc_info->others.count[t] && !sds->tables_cpu[t])
++      if (desc_info->others.count[t] && !sds->tables_cpu[t]) {
++         PANVK_JM_STAT(REJECT_TABLE);
+          return false;
++      }
+    }
+-   if (desc_info->others.count[PANVK_BIFROST_DESC_TABLE_IMG] && !sds->img_attrib_table_cpu)
++   if (desc_info->others.count[PANVK_BIFROST_DESC_TABLE_IMG] && !sds->img_attrib_table_cpu) {
++      PANVK_JM_STAT(REJECT_TABLE);
+       return false;
++   }
++
++   /* Only the sets the copy map reads need a host pointer, not every set that happens to be
++    * bound: one bound set without one (a set the shader never touches) sent every draw of
++    * the command buffer to the GPU copy job. */
++   uint32_t read_sets = 0;
++   const uint32_t map_total = ci->desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
++   for (uint32_t k = 0; k < map_total; k++)
++      read_sets |= BITFIELD_BIT(map[k] >> 28);
++
+    for (uint32_t s = 0; s < ARRAY_SIZE(desc_state->sets); s++) {
+-      if (desc_state->sets[s] && !desc_state->sets[s]->descs.host)
++      if (!(read_sets & BITFIELD_BIT(s)))
++         continue;
++      if (desc_state->sets[s] && !desc_state->sets[s]->descs.host) {
++         PANVK_JM_STAT(REJECT_SET);
+          return false;
+-      /* Experiment (it undoes the update-after-bind rule of 0130): copy on the CPU for update-
+-       * after-bind sets too. Every submission that fails with a job read fault dies on a
+-       * descriptor copy job of 256-thread workgroups, the one thing 0130 added to the
+-       * draw path. With the copy done while recording, there is no such job. If the faults
+-       * and the lost frames are gone with this, the copy job is the culprit; if not, it is
+-       * not and this patch can be dropped. The price: a set updated after it was bound and
+-       * before the submit is read as it was when recorded. */
++      }
+    }
+ 
+    const uint32_t *lim = ci->desc_copy.limits;
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 7c898f1..f0d60fb 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -186,10 +186,11 @@ panvk_log_jm_stats(void)
+       v[i] = __atomic_exchange_n(&panvk_per_arch(jm_stats)[i], 0, __ATOMIC_RELAXED);
+ 
+    mesa_logi("panvk: jobs by cause in 1 s: gpu descriptor copy %u (%u descriptors), cpu descriptor "
+-             "copy %u (%u descriptors), geometry shader %u, tessellation draws %u, transform "
+-             "feedback draws %u, indirect dispatch %u",
++             "copy %u (%u descriptors), cpu copy refused: table %u set %u, geometry shader %u, "
++             "tessellation draws %u, transform feedback draws %u, indirect dispatch %u",
+              v[PANVK_JM_STAT_COPY_DESC_JOB], v[PANVK_JM_STAT_COPY_ENTRIES_GPU],
+              v[PANVK_JM_STAT_COPY_CPU], v[PANVK_JM_STAT_COPY_ENTRIES_CPU],
++             v[PANVK_JM_STAT_REJECT_TABLE], v[PANVK_JM_STAT_REJECT_SET],
+              v[PANVK_JM_STAT_GS_JOB], v[PANVK_JM_STAT_TESS_DRAW], v[PANVK_JM_STAT_XFB_DRAW],
+              v[PANVK_JM_STAT_INDIRECT_DISPATCH]);
+ }
+diff --git a/src/panfrost/vulkan/panvk_jm_stats.h b/src/panfrost/vulkan/panvk_jm_stats.h
+index 1a9b071..e2bd242 100644
+--- a/src/panfrost/vulkan/panvk_jm_stats.h
++++ b/src/panfrost/vulkan/panvk_jm_stats.h
+@@ -21,6 +21,8 @@ enum panvk_jm_stat {
+    PANVK_JM_STAT_COPY_CPU,         /* descriptor copies done on the CPU while recording */
+    PANVK_JM_STAT_COPY_ENTRIES_CPU, /* descriptors those copied, all tables of the stage */
+    PANVK_JM_STAT_COPY_ENTRIES_GPU, /* descriptors the GPU copy jobs copy */
++   PANVK_JM_STAT_REJECT_TABLE,     /* CPU copy refused: a table has no CPU pointer */
++   PANVK_JM_STAT_REJECT_SET,       /* CPU copy refused: a set the copy reads has no host pointer */
+    PANVK_JM_STAT_COUNT,
+ };
+ 
