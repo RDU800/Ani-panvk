@@ -1,0 +1,68 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index 28d39ec..4ecd75f 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -13,6 +13,8 @@
+ 
+ #include "git_sha1.h"
+ 
++#include "util/u_process.h"
++
+ #include "vk_android.h"
+ #include "vk_device.h"
+ #include "vk_limits.h"
+@@ -881,6 +883,26 @@ get_conformance_version()
+    return (VkConformanceVersion){0, 0, 0, 0};
+ }
+ 
++/* Apps that get the Arm identity (see the experiment in get_device_properties): matched on the
++ * application and engine names they give Vulkan and on the process name. */
++static bool
++panvk_app_wants_arm_identity(const struct panvk_instance *instance)
++{
++   static const char *const apps[] = {"pcsx2", "armsx2"};
++   const char *names[] = {instance->vk.app_info.app_name, instance->vk.app_info.engine_name,
++                          util_get_process_name()};
++
++   for (unsigned n = 0; n < ARRAY_SIZE(names); n++) {
++      if (!names[n])
++         continue;
++      for (unsigned a = 0; a < ARRAY_SIZE(apps); a++) {
++         if (strcasestr(names[n], apps[a]))
++            return true;
++      }
++   }
++   return false;
++}
++
+ void
+ panvk_per_arch(get_physical_device_properties)(
+    const struct panvk_instance *instance,
+@@ -1484,6 +1506,27 @@ panvk_per_arch(get_physical_device_properties)(
+    snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
+             "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
+ 
++   /* Experiment: the same scene in ARMSX2 runs at 36 fps on this driver ("PanVK-G52 MC2") and at
++    * 49 fps on malisx2 and the Arm driver ("Mali-G52"), with one more render pass, one readback and
++    * one texture upload per frame on this one. PS2 emulators of the PCSX2 family choose their paths
++    * (and their Mali workarounds) from the driver id and the device name, and know neither
++    * "panvk" nor "PanVK-G52". For these apps only, present the Arm identity. */
++   if (panvk_app_wants_arm_identity(instance)) {
++      properties->driverID = VK_DRIVER_ID_ARM_PROPRIETARY;
++      snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "ARM proprietary");
++
++      /* "PanVK-G52 MC2" -> "Mali-G52" */
++      const char *model = strchr(device->name, '-');
++      char model_name[32] = "";
++      if (model)
++         snprintf(model_name, sizeof(model_name), "%s", model + 1);
++      char *space = strchr(model_name, ' ');
++      if (space)
++         *space = 0;
++      if (model_name[0])
++         snprintf(properties->deviceName, sizeof(properties->deviceName), "Mali-%s", model_name);
++   }
++
+    /* VK_EXT_physical_device_drm */
+    if (device->drm.primary_rdev) {
+       properties->drmHasPrimary = true;

@@ -1,0 +1,75 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index f0d60fb..2e6a607 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -170,6 +170,43 @@ panvk_gpu_stats_done(struct panvk_device *dev, int64_t t_submit)
+ 
+ uint32_t panvk_per_arch(jm_stats)[PANVK_JM_STAT_COUNT];
+ 
++/* The indirect dispatches that finished, by size: the dispatch job is patched by a helper job with
++ * the workgroup counts it read from a GPU-written buffer, and the only job that has ever failed to
++ * start in a Zandatsu frame is one of these. Their invocation count, the first word of the
++ * patched job, tells whether the failing ones are the big ones. */
++static struct {
++   uint32_t done, done_max, not_run, not_run_max;
++} indirect_seen;
++
++static void
++panvk_scan_indirect_jobs(struct panvk_device *dev, struct panvk_cmd_buffer *const *cmdbufs,
++                         unsigned nr_cmdbufs)
++{
++   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
++
++   for (uint32_t j = 0; j < nr_cmdbufs; ++j) {
++      list_for_each_entry(struct panvk_batch, batch, &cmdbufs[j]->batches, node) {
++         const unsigned n = util_dynarray_num_elements(&batch->jobs, void *);
++         if (n < 3)
++            continue;
++         const uint32_t *first = *util_dynarray_element(&batch->jobs, void *, 0);
++         const uint32_t *last = *util_dynarray_element(&batch->jobs, void *, n - 1);
++         /* The dispatch job of an indirect dispatch is in the list twice, first and last. */
++         if (first != last || ((first[4] >> 1) & 0x7f) != 4)
++            continue;
++
++         const uint32_t invocations = first[8] + 1;
++         if (first[0] == 1) {
++            indirect_seen.done++;
++            indirect_seen.done_max = MAX2(indirect_seen.done_max, invocations);
++         } else {
++            indirect_seen.not_run++;
++            indirect_seen.not_run_max = MAX2(indirect_seen.not_run_max, invocations);
++         }
++      }
++   }
++}
++
+ /* Once a second, the jobs the draw and dispatch paths created by cause (panvk_jm_stats.h). */
+ static void
+ panvk_log_jm_stats(void)
+@@ -193,6 +230,12 @@ panvk_log_jm_stats(void)
+              v[PANVK_JM_STAT_REJECT_TABLE], v[PANVK_JM_STAT_REJECT_SET],
+              v[PANVK_JM_STAT_GS_JOB], v[PANVK_JM_STAT_TESS_DRAW], v[PANVK_JM_STAT_XFB_DRAW],
+              v[PANVK_JM_STAT_INDIRECT_DISPATCH]);
++
++   mesa_logi("panvk: indirect dispatches finished in 1 s: ran %u (largest %u invocations), did not "
++             "run %u (largest %u invocations)",
++             indirect_seen.done, indirect_seen.done_max, indirect_seen.not_run,
++             indirect_seen.not_run_max);
++   memset(&indirect_seen, 0, sizeof(indirect_seen));
+ }
+ 
+ /* Is this address inside a mapping of this process? The kbase BOs are mapped at the same
+@@ -352,10 +395,12 @@ struct panvk_kbase_done {
+ static void
+ panvk_kbase_submit_done(void *data, bool ok)
+ {
+-   panvk_log_jm_stats();
+    struct panvk_kbase_done *d = data;
+    struct panvk_device *dev = to_panvk_device(d->queue->vk.base.device);
+ 
++   panvk_scan_indirect_jobs(dev, d->cmdbufs, d->nr_cmdbufs);
++   panvk_log_jm_stats();
++
+    panvk_gpu_stats_done(dev, d->t_submit);
+ 
+    if (!ok) {
