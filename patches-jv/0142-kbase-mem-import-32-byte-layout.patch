@@ -1,0 +1,51 @@
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index de809b9..1c00efc 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -147,6 +147,11 @@ union kbase_ioctl_mem_import {
+    _IOC(_IOC_READ | _IOC_WRITE, KBASE_IOCTL_TYPE, 22, 24)
+ #define KBASE_IOCTL_MEM_IMPORT_40                                                                 \
+    _IOC(_IOC_READ | _IOC_WRITE, KBASE_IOCTL_TYPE, 22, 40)
++/* JM kernels before uAPI 11.20 (the Kirin 990 / HarmonyOS kernel reports 11.16) take 32 bytes:
++ * the same in/out fields at the same offsets and eight more bytes of padding. From the
++ * Kirin 990 PanVK series (soulexit/panvk-kirin990, its patch 0001). */
++#define KBASE_IOCTL_MEM_IMPORT_32                                                                 \
++   _IOC(_IOC_READ | _IOC_WRITE, KBASE_IOCTL_TYPE, 22, 32)
+ #define BASE_MEM_IMPORT_TYPE_UMM 2
+ #define BASE_MEM_SAME_VA         (1ull << 13)
+ /* What a SAME_VA import reports back instead of SAME_VA: gpu_va is a cookie to mmap. Measured,
+@@ -789,13 +794,27 @@ kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
+    req.in.flags = 0xfull | BASE_MEM_SAME_VA;
+    req.in.phandle = (uint64_t)(uintptr_t)&dmabuf;
+    req.in.type = BASE_MEM_IMPORT_TYPE_UMM;
+-   static bool import_40;
+-   int ret = pan_kmod_ioctl(dev->fd, import_40 ? KBASE_IOCTL_MEM_IMPORT_40
+-                                                : KBASE_IOCTL_MEM_IMPORT, &req);
+-   if (ret && errno == ENOTTY && !import_40) {
+-      ret = pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_IMPORT_40, &req);
+-      if (!ret)
+-         import_40 = true;
++   /* The size of the request is in the ioctl number, and the kernels differ in it: 24 bytes
++    * (public kbase), 40 (MT6993, kernel 6.12) or 32 (pre-11.20 JM, Kirin 990). A kernel that
++    * does not know the size answers ENOTTY, so try the next one; the one that worked is
++    * remembered and tried first from then on. */
++   static const unsigned long import_cmds[] = {KBASE_IOCTL_MEM_IMPORT, KBASE_IOCTL_MEM_IMPORT_40,
++                                               KBASE_IOCTL_MEM_IMPORT_32};
++   static const char *const import_names[] = {"24 bytes", "40 bytes", "32 bytes (pre-11.20)"};
++   static int import_layout = -1;
++   int ret = -1;
++   const int first = import_layout >= 0 ? import_layout : 0;
++   for (unsigned i = 0; i < ARRAY_SIZE(import_cmds); i++) {
++      const int k = (first + i) % ARRAY_SIZE(import_cmds);
++      ret = pan_kmod_ioctl(dev->fd, import_cmds[k], &req);
++      if (!ret) {
++         if (import_layout != k)
++            mesa_logi("kbase: mem_import via the %s layout", import_names[k]);
++         import_layout = k;
++         break;
++      }
++      if (errno != ENOTTY)
++         break;
+    }
+    if (ret) {
+       mesa_loge("kbase: MEM_IMPORT of dma-buf fd %d failed (err=%d)", fd, errno);

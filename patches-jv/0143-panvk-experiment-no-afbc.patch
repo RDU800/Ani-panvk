@@ -1,0 +1,20 @@
+diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
+index 2f56725..d712bce 100644
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -73,6 +73,15 @@ panvk_debug_init_once(void)
+     * job read faults go away with this, the cause is CPU cache maintenance; if nothing
+     * changes, that whole class is ruled out and the patch can be dropped. */
+    panvk_debug |= PANVK_DEBUG_NO_WB_MMAP;
++
++   /* Experiment: no AFBC (compressed) images at all. Parts of textures come out black in the
++    * same way in several unrelated apps (the HDR example's band, Shovel Knight's blue and
++    * lavender tiles missing next to the system driver's picture, Zandatsu's menu model,
++    * Uncharted's striped textures), and what they share is that the texture was uploaded and
++    * then sampled. An image the driver may compress is written by a different path than a
++    * plain one. If these go away with this, the bug is in the AFBC upload or sampling path; if
++    * not, AFBC is ruled out and this patch can be dropped. It costs memory bandwidth. */
++   panvk_debug |= PANVK_DEBUG_NO_AFBC;
+ }
+ 
+ static void
