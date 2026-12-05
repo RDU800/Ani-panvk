@@ -1,0 +1,79 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index de83676..2546cd2 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -569,7 +569,13 @@ panvk_per_arch(meta_get_copy_desc_job)(
+       copy_info.tables[i] = shader_desc_state->tables[i];
+    }
+ 
+-   const uint32_t entries = copy_info.desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
++   /* The descriptors the copy really moves: the tables an earlier draw already filled are not
++    * copied again. */
++   uint32_t entries = copy_info.desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
++   for (uint32_t t = 0; t < PANVK_BIFROST_DESC_TABLE_COUNT; t++) {
++      if (shader_desc_state->tables_prefilled & BITFIELD_BIT(t))
++         entries -= desc_info->others.count[t];
++   }
+ 
+    if (copy_desc_on_cpu(desc_info, desc_state, shader_desc_state, &copy_info)) {
+       PANVK_JM_STAT(COPY_CPU);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index ab78176..918be04 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -223,10 +223,12 @@ panvk_log_jm_stats(void)
+       v[i] = __atomic_exchange_n(&panvk_per_arch(jm_stats)[i], 0, __ATOMIC_RELAXED);
+ 
+    mesa_logi("panvk: jobs by cause in 1 s: gpu descriptor copy %u (%u descriptors), cpu descriptor "
+-             "copy %u (%u descriptors), cpu copy refused: table %u set %u, geometry shader %u, "
+-             "tessellation draws %u, transform feedback draws %u, indirect dispatch %u",
++             "copy %u (%u descriptors really copied), texture table reused %u built %u, cpu copy "
++             "refused: table %u set %u, geometry shader %u, tessellation draws %u, transform "
++             "feedback draws %u, indirect dispatch %u",
+              v[PANVK_JM_STAT_COPY_DESC_JOB], v[PANVK_JM_STAT_COPY_ENTRIES_GPU],
+              v[PANVK_JM_STAT_COPY_CPU], v[PANVK_JM_STAT_COPY_ENTRIES_CPU],
++             v[PANVK_JM_STAT_TEX_TABLE_HIT], v[PANVK_JM_STAT_TEX_TABLE_MISS],
+              v[PANVK_JM_STAT_REJECT_TABLE], v[PANVK_JM_STAT_REJECT_SET],
+              v[PANVK_JM_STAT_GS_JOB], v[PANVK_JM_STAT_TESS_DRAW], v[PANVK_JM_STAT_XFB_DRAW],
+              v[PANVK_JM_STAT_INDIRECT_DISPATCH]);
+diff --git a/src/panfrost/vulkan/panvk_jm_stats.h b/src/panfrost/vulkan/panvk_jm_stats.h
+index b7dbf28..2aec32f 100644
+--- a/src/panfrost/vulkan/panvk_jm_stats.h
++++ b/src/panfrost/vulkan/panvk_jm_stats.h
+@@ -25,6 +25,8 @@ enum panvk_jm_stat {
+    PANVK_JM_STAT_COPY_ENTRIES_GPU, /* descriptors the GPU copy jobs copy */
+    PANVK_JM_STAT_REJECT_TABLE,     /* CPU copy refused: a table has no CPU pointer */
+    PANVK_JM_STAT_REJECT_SET,       /* CPU copy refused: a set the copy reads has no host pointer */
++   PANVK_JM_STAT_TEX_TABLE_HIT,    /* a draw reused the texture table of an earlier draw */
++   PANVK_JM_STAT_TEX_TABLE_MISS,   /* a draw built a texture table that can be shared later */
+    /* CPU time spent inside the driver's entry points, in microseconds, and the call counts. */
+    PANVK_JM_STAT_US_SUBMIT,
+    PANVK_JM_STAT_US_SUBMIT_WAIT, /* of it, waiting for an earlier run of the same command buffer */
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index dccbb9b..4002991 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -15,6 +15,7 @@
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+ #include "panvk_cmd_desc_state.h"
++#include "panvk_jm_stats.h"
+ #include "panvk_entrypoints.h"
+ 
+ #include "pan_pool.h"
+@@ -249,6 +250,7 @@ panvk_per_arch(cmd_prepare_shader_desc_tables)(
+                shader_desc_state->tables[i] = e->gpu;
+                shader_desc_state->tables_cpu[i] = e->cpu;
+                shader_desc_state->tables_prefilled |= BITFIELD_BIT(i);
++               PANVK_JM_STAT(TEX_TABLE_HIT);
+                hit = true;
+             }
+          }
+@@ -256,6 +258,7 @@ panvk_per_arch(cmd_prepare_shader_desc_tables)(
+             continue;
+ 
+          /* A miss: build it, and add it once the copy has filled it. */
++         PANVK_JM_STAT(TEX_TABLE_MISS);
+          shader_desc_state->tex_key.key = tex_key;
+          memcpy(shader_desc_state->tex_key.serials, tex_serials, sizeof(tex_serials));
+       }
