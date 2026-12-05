@@ -1,0 +1,249 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index b463253..de83676 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -373,6 +373,12 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+          t++;
+       const uint32_t j = k - (t ? lim[t - 1] : 0);
+ 
++      /* The table of an earlier draw: nothing to copy, skip its whole range. */
++      if (sds->tables_prefilled & BITFIELD_BIT(t)) {
++         k = lim[t] - 1;
++         continue;
++      }
++
+       const uint32_t set_idx = map[k] >> 28;
+       const uint32_t src_idx = map[k] & 0xfffffff;
+       const struct panvk_descriptor_set *set =
+@@ -568,6 +574,19 @@ panvk_per_arch(meta_get_copy_desc_job)(
+    if (copy_desc_on_cpu(desc_info, desc_state, shader_desc_state, &copy_info)) {
+       PANVK_JM_STAT(COPY_CPU);
+       PANVK_JM_STAT_ADD(COPY_ENTRIES_CPU, entries);
++
++      /* The texture table is now filled: keep it for the next draws that need the same one. */
++      if (shader_desc_state->tex_key.key &&
++          !(shader_desc_state->tables_prefilled &
++            BITFIELD_BIT(PANVK_BIFROST_DESC_TABLE_TEXTURE))) {
++         struct panvk_tex_table_cache_entry *c =
++            &cmdbuf->state.tex_table_cache[cmdbuf->state.tex_table_cache_next++ %
++                                           PANVK_TEX_TABLE_CACHE_SIZE];
++         c->key = shader_desc_state->tex_key.key;
++         memcpy(c->serials, shader_desc_state->tex_key.serials, sizeof(c->serials));
++         c->gpu = shader_desc_state->tables[PANVK_BIFROST_DESC_TABLE_TEXTURE];
++         c->cpu = shader_desc_state->tables_cpu[PANVK_BIFROST_DESC_TABLE_TEXTURE];
++      }
+       return VK_SUCCESS;
+    }
+ 
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index fd1767e..8df1b9e 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -183,6 +183,19 @@ struct panvk_cmd_buffer {
+          struct panvk_shader_desc_state desc;
+       } desc_table_cache[PANVK_DESC_TABLE_CACHE_SIZE];
+       unsigned desc_table_cache_next;
++
++      /* The texture tables of draws that read a big texture array, for the draws after them: the
++       * 8,000-entry table of a bindless renderer is the same for most of its draws, and copying
++       * it costs half a millisecond a draw even when the rest of the draw is cheap. Found by the
++       * content of the copy map's texture range and the serials of the sets it reads. */
++#define PANVK_TEX_TABLE_CACHE_SIZE 4
++      struct panvk_tex_table_cache_entry {
++         uint64_t key;
++         uint64_t serials[MAX_SETS];
++         uint64_t gpu;
++         void *cpu;
++      } tex_table_cache[PANVK_TEX_TABLE_CACHE_SIZE];
++      unsigned tex_table_cache_next;
+ #endif
+ #if PAN_ARCH == 9
+       /* What the last draw built, reused by the next one while the state it came from has not
+diff --git a/src/panfrost/vulkan/panvk_cmd_desc_state.h b/src/panfrost/vulkan/panvk_cmd_desc_state.h
+index 47bc9fe..07c6414 100644
+--- a/src/panfrost/vulkan/panvk_cmd_desc_state.h
++++ b/src/panfrost/vulkan/panvk_cmd_desc_state.h
+@@ -36,6 +36,15 @@ struct panvk_shader_desc_state {
+     * while recording instead of by a GPU job (see meta_get_copy_desc_job). */
+    void *tables_cpu[PANVK_BIFROST_DESC_TABLE_COUNT];
+    void *img_attrib_table_cpu;
++   /* Bit t: tables[t] was built for an earlier draw of the command buffer and already holds
++    * this shader's descriptors (the copy skips it). Only the texture table is shared this way. */
++   uint32_t tables_prefilled;
++   /* The key the texture table was looked up with, to add it to the command buffer's cache once
++    * the copy has filled it. */
++   struct {
++      uint64_t key;
++      uint64_t serials[MAX_SETS];
++   } tex_key;
+ #else
+    struct {
+       uint64_t dev_addr;
+diff --git a/src/panfrost/vulkan/panvk_descriptor_set.h b/src/panfrost/vulkan/panvk_descriptor_set.h
+index 4da2625..ee37679 100644
+--- a/src/panfrost/vulkan/panvk_descriptor_set.h
++++ b/src/panfrost/vulkan/panvk_descriptor_set.h
+@@ -58,6 +58,10 @@ struct panvk_descriptor_set {
+ 
+    /* Includes adjustment for variable-sized descriptors */
+    unsigned desc_count;
++
++   /* A number that is new each time the set is created or its descriptors change, so that a
++    * table built from the set can be reused only while the set is what it was. */
++   uint64_t serial;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(panvk_descriptor_set, base, VkDescriptorSet,
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index 939ddb0..dccbb9b 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -169,6 +169,53 @@ panvk_cmd_fill_dyn_ubos(const struct panvk_descriptor_state *desc_state,
+    }
+ }
+ 
++/* The key of the texture table of this shader with these bound sets: the content of the part of
++ * the copy map that fills it (set and slot of every entry) and the serial of every set that part
++ * reads. False when the table is too small to be worth sharing, or reads a push set or a set
++ * without a host pointer (it would not be copied on the CPU). */
++#define PANVK_TEX_TABLE_CACHE_MIN 256
++
++static bool
++panvk_tex_table_key(const struct panvk_descriptor_state *desc_state,
++                    const struct panvk_shader_desc_info *desc_info, uint64_t *key,
++                    uint64_t serials[MAX_SETS])
++{
++   const uint32_t count = desc_info->others.count[PANVK_BIFROST_DESC_TABLE_TEXTURE];
++   if (count < PANVK_TEX_TABLE_CACHE_MIN)
++      return false;
++
++   const uint32_t *map = panvk_priv_mem_host_addr(desc_info->others.map);
++   if (!map)
++      return false;
++
++   uint32_t first = 0;
++   for (uint32_t t = 0; t < PANVK_BIFROST_DESC_TABLE_TEXTURE; t++)
++      first += desc_info->others.count[t];
++
++   uint64_t h = 0x9e3779b97f4a7c15ull ^ count;
++   uint32_t read_sets = 0;
++   for (uint32_t k = first; k < first + count; k++) {
++      h = (h ^ map[k]) * 0x100000001b3ull;
++      h ^= h >> 29;
++      read_sets |= BITFIELD_BIT(map[k] >> 28);
++   }
++
++   for (uint32_t i = 0; i < MAX_SETS; i++) {
++      serials[i] = 0;
++      if (!(read_sets & BITFIELD_BIT(i)))
++         continue;
++      const struct panvk_descriptor_set *set = desc_state->sets[i];
++      if (!set || desc_state->push_sets[i] == set || !set->descs.host)
++         return false;
++      serials[i] = set->serial;
++      h = (h ^ (uintptr_t)set) * 0x100000001b3ull;
++      h = (h ^ set->serial) * 0x100000001b3ull;
++   }
++
++   *key = h | 1;
++   return true;
++}
++
+ VkResult
+ panvk_per_arch(cmd_prepare_shader_desc_tables)(
+    struct panvk_cmd_buffer *cmdbuf,
+@@ -177,6 +224,13 @@ panvk_per_arch(cmd_prepare_shader_desc_tables)(
+    bool fill_image_table,
+    struct panvk_shader_desc_state *shader_desc_state)
+ {
++   shader_desc_state->tables_prefilled = 0;
++   shader_desc_state->tex_key.key = 0;
++
++   uint64_t tex_key = 0, tex_serials[MAX_SETS];
++   const bool tex_cacheable =
++      panvk_tex_table_key(desc_state, desc_info, &tex_key, tex_serials);
++
+    for (uint32_t i = 0; i < ARRAY_SIZE(desc_info->others.count); i++) {
+       uint32_t desc_count =
+          desc_info->others.count[i] +
+@@ -187,6 +241,25 @@ panvk_per_arch(cmd_prepare_shader_desc_tables)(
+       if (!desc_count)
+          continue;
+ 
++      if (i == PANVK_BIFROST_DESC_TABLE_TEXTURE && tex_cacheable) {
++         bool hit = false;
++         for (uint32_t c = 0; c < PANVK_TEX_TABLE_CACHE_SIZE && !hit; c++) {
++            const struct panvk_tex_table_cache_entry *e = &cmdbuf->state.tex_table_cache[c];
++            if (e->key == tex_key && !memcmp(e->serials, tex_serials, sizeof(tex_serials))) {
++               shader_desc_state->tables[i] = e->gpu;
++               shader_desc_state->tables_cpu[i] = e->cpu;
++               shader_desc_state->tables_prefilled |= BITFIELD_BIT(i);
++               hit = true;
++            }
++         }
++         if (hit)
++            continue;
++
++         /* A miss: build it, and add it once the copy has filled it. */
++         shader_desc_state->tex_key.key = tex_key;
++         memcpy(shader_desc_state->tex_key.serials, tex_serials, sizeof(tex_serials));
++      }
++
+       struct pan_ptr ptr = panvk_cmd_alloc_dev_mem(
+          cmdbuf, desc, desc_count * desc_size, PANVK_DESCRIPTOR_SIZE);
+       if (!ptr.gpu)
+diff --git a/src/panfrost/vulkan/panvk_vX_descriptor_set.c b/src/panfrost/vulkan/panvk_vX_descriptor_set.c
+index f204379..f402e81 100644
+--- a/src/panfrost/vulkan/panvk_vX_descriptor_set.c
++++ b/src/panfrost/vulkan/panvk_vX_descriptor_set.c
+@@ -38,6 +38,17 @@
+ #include "pan_buffer.h"
+ #include "pan_desc.h"
+ 
++
++/* A number that is new each time a descriptor set is created or written, see struct
++ * panvk_descriptor_set::serial. */
++static uint64_t panvk_descriptor_set_serial_counter;
++
++static inline uint64_t
++panvk_descriptor_set_new_serial(void)
++{
++   return __atomic_add_fetch(&panvk_descriptor_set_serial_counter, 1, __ATOMIC_RELAXED);
++}
++
+ static const void *
+ get_desc_slot_ptr(struct panvk_descriptor_set *set, uint32_t binding,
+                   uint32_t elem, struct panvk_subdesc_info subdesc)
+@@ -624,6 +635,7 @@ panvk_desc_pool_allocate_set(struct panvk_descriptor_pool *pool,
+    set->pool = pool;
+    set->layout = layout;
+    set->desc_count = num_descs;
++   set->serial = panvk_descriptor_set_new_serial();
+    if (pool->desc_bo) {
+       set->descs.dev = descs_dev_addr;
+       set->descs.host =
+@@ -733,6 +745,7 @@ panvk_per_arch(descriptor_set_write)(struct panvk_descriptor_set *set,
+                                      const VkWriteDescriptorSet *write,
+                                      bool write_immutable_samplers)
+ {
++   set->serial = panvk_descriptor_set_new_serial();
+    switch (write->descriptorType) {
+    case VK_DESCRIPTOR_TYPE_SAMPLER:
+       for (uint32_t j = 0; j < write->descriptorCount; j++) {
+@@ -810,6 +823,8 @@ panvk_descriptor_set_copy(const VkCopyDescriptorSet *copy)
+    VK_FROM_HANDLE(panvk_descriptor_set, src_set, copy->srcSet);
+    VK_FROM_HANDLE(panvk_descriptor_set, dst_set, copy->dstSet);
+ 
++   dst_set->serial = panvk_descriptor_set_new_serial();
++
+    const struct panvk_descriptor_set_binding_layout *dst_binding_layout =
+       &dst_set->layout->bindings[copy->dstBinding];
+    const struct panvk_descriptor_set_binding_layout *src_binding_layout =
+@@ -910,6 +925,7 @@ panvk_per_arch(descriptor_set_write_template)(
+    const struct vk_descriptor_update_template *template, const void *data,
+    bool write_immutable_samplers)
+ {
++   set->serial = panvk_descriptor_set_new_serial();
+    for (uint32_t i = 0; i < template->entry_count; i++) {
+       const struct vk_descriptor_template_entry *entry = &template->entries[i];
+ 
