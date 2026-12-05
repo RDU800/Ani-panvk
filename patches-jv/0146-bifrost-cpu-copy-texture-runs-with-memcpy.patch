@@ -1,0 +1,27 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index 7765364..b463253 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -418,6 +418,22 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+                           : t == PANVK_BIFROST_DESC_TABLE_TEXTURE ? pan_size(TEXTURE)
+                                                                   : pan_size(SAMPLER);
+       uint8_t *dst = (uint8_t *)sds->tables_cpu[t] + j * elem;
++
++      /* A texture descriptor is a whole slot of the set, so a run of entries that read
++       * consecutive slots of one set is one memcpy: the 4,000 to 8,000 entry arrays of a bindless
++       * renderer took about 0.3 ms a draw copied one by one (the set lookup, the table search
++       * and a 32-byte memcpy each), where the memcpy of the run takes a few microseconds. A map
++       * entry is the set in its top four bits and the slot below, so "the next entry is this one
++       * plus one" is "the next slot of the same set". */
++      if (src && t == PANVK_BIFROST_DESC_TABLE_TEXTURE && elem == PANVK_DESCRIPTOR_SIZE) {
++         uint32_t n = 1;
++         while (k + n < lim[t] && map[k + n] == map[k] + n && src_idx + n < set->desc_count)
++            n++;
++         memcpy(dst, src, (size_t)n * elem);
++         k += n - 1;
++         continue;
++      }
++
+       if (src)
+          memcpy(dst, src, elem);
+       else
