@@ -1,0 +1,67 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 2e6a607..afd3b4f 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -436,6 +436,26 @@ panvk_kbase_submit_done(void *data, bool ok)
+  * kmod's event thread signals them when the work is done. A fence-trigger atom gives the signals
+  * a sync file, which is what the compositor gets for a present.
+  */
++/* PERMON asks the kernel to run the GPU's cycle counter while the atom is on the GPU (a
++ * reference-counted start/stop pair around it), which a chain that writes system timestamps needs.
++ * On v7 every atom asks for it. malisx2 found that on a MediaTek-class JM kernel the start/stop
++ * commands issued between atoms, when only some atoms ask for it, can stop the GPU from making
++ * progress (two out of two runs within a minute on a Unisoc T618; with timestamps in nearly every
++ * pass, which put PERMON on nearly every atom, the same race ran for minutes). Zandatsu is the
++ * opposite case here: timestamps in one batch in many, and the failing submissions end in the
++ * long run of timestamp batches. With the flag on every atom the counter never stops between
++ * them. */
++static inline uint32_t
++panvk_atom_permon(const struct panvk_batch *batch)
++{
++#if PAN_ARCH < 9
++   (void)batch;
++   return KBASE_JD_REQ_PERMON;
++#else
++   return batch->needs_permon ? KBASE_JD_REQ_PERMON : 0;
++#endif
++}
++
+ static void
+ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_submit *submit)
+ {
+@@ -532,7 +552,7 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
+             atoms[nr_atoms] = (struct pan_kmod_kbase_atom){
+                .jc = batch->vtc_jc.first_job,
+                .core_req = (frag_slot ? KBASE_JD_REQ_FRAGMENT : KBASE_JD_REQ_VERTEX_TILER) |
+-                           (batch->needs_permon ? KBASE_JD_REQ_PERMON : 0),
++                           panvk_atom_permon(batch),
+                .atom_number = nr_atoms + 1,
+                .wait = wait,
+                .join = join,
+@@ -546,7 +566,7 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
+             /* Without a vertex/tiler atom it waits for the newest one directly. */
+             atoms[nr_atoms] = (struct pan_kmod_kbase_atom){
+                .jc = batch->frag_jc.first_job,
+-               .core_req = KBASE_JD_REQ_FRAGMENT,
++               .core_req = KBASE_JD_REQ_FRAGMENT | panvk_atom_permon(batch),
+                .atom_number = nr_atoms + 1,
+                .dep_atom = vtc,
+                .wait = PAN_KMOD_KBASE_TRACK_FRAG | (vtc ? 0 : PAN_KMOD_KBASE_TRACK_VTC),
+@@ -621,7 +641,7 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
+          atoms[nr_atoms++] = (struct pan_kmod_kbase_atom){
+             .jc = batch->vtc_jc.first_job,
+             .core_req = KBASE_JD_REQ_VERTEX_TILER |
+-                        (batch->needs_permon ? KBASE_JD_REQ_PERMON : 0),
++                        panvk_atom_permon(batch),
+             .atom_number = 1,
+          };
+       }
+@@ -629,7 +649,7 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
+       if (batch->frag_jc.first_job) {
+          atoms[nr_atoms++] = (struct pan_kmod_kbase_atom){
+             .jc = batch->frag_jc.first_job,
+-            .core_req = KBASE_JD_REQ_FRAGMENT,
++            .core_req = KBASE_JD_REQ_FRAGMENT | panvk_atom_permon(batch),
+             .atom_number = 2,
+             .dep_atom = batch->vtc_jc.first_job ? 1 : 0,
+          };
