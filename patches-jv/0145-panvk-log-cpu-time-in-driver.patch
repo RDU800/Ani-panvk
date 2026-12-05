@@ -1,0 +1,234 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 19855b2..c12b5b1 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -14,6 +14,7 @@
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
++#include "panvk_jm_stats.h"
+ #include "panvk_cmd_desc_state.h"
+ #include "panvk_cmd_draw.h"
+ #include "panvk_cmd_frame_shaders.h"
+@@ -500,8 +501,8 @@ panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf,
+    return VK_SUCCESS;
+ }
+ 
+-VKAPI_ATTR VkResult VKAPI_CALL
+-panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
++static VkResult
++panvk_timed_EndCommandBuffer(VkCommandBuffer commandBuffer)
+ {
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+@@ -512,6 +513,16 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
+    return vk_command_buffer_end(&cmdbuf->vk);
+ }
+ 
++VKAPI_ATTR VkResult VKAPI_CALL
++panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
++{
++   PANVK_JM_TIME_BEGIN();
++   VkResult result = panvk_timed_EndCommandBuffer(commandBuffer);
++   PANVK_JM_TIME_END(US_END_CMD);
++   PANVK_JM_STAT(N_END_CMD);
++   return result;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+                                     const VkDependencyInfo *pDependencyInfo)
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+index 672aa02..3759e8a 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+@@ -354,8 +354,8 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+    clear_dirty_after_dispatch(cmdbuf);
+ }
+ 
+-VKAPI_ATTR void VKAPI_CALL
+-panvk_per_arch(CmdDispatchBase)(VkCommandBuffer commandBuffer,
++static void
++panvk_timed_CmdDispatchBase(VkCommandBuffer commandBuffer,
+                                 uint32_t baseGroupX, uint32_t baseGroupY,
+                                 uint32_t baseGroupZ, uint32_t groupCountX,
+                                 uint32_t groupCountY, uint32_t groupCountZ)
+@@ -372,6 +372,18 @@ panvk_per_arch(CmdDispatchBase)(VkCommandBuffer commandBuffer,
+    cmd_dispatch(cmdbuf, &info);
+ }
+ 
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDispatchBase)(VkCommandBuffer commandBuffer,
++                                uint32_t baseGroupX, uint32_t baseGroupY,
++                                uint32_t baseGroupZ, uint32_t groupCountX,
++                                uint32_t groupCountY, uint32_t groupCountZ)
++{
++   PANVK_JM_TIME_BEGIN();
++   panvk_timed_CmdDispatchBase(commandBuffer, baseGroupX, baseGroupY, baseGroupZ, groupCountX, groupCountY, groupCountZ);
++   PANVK_JM_TIME_END(US_DISPATCH);
++   PANVK_JM_STAT(N_DISPATCH);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdDispatchIndirect)(VkCommandBuffer commandBuffer,
+                                     VkBuffer _buffer, VkDeviceSize offset)
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index fec1b81..e0676df 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3092,8 +3092,8 @@ padded_vertex_count(struct panvk_cmd_buffer *cmdbuf, uint32_t vertex_count,
+    return pan_padded_vertex_count(vertex_count);
+ }
+ 
+-VKAPI_ATTR void VKAPI_CALL
+-panvk_per_arch(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
++static void
++panvk_timed_CmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount,
+                         uint32_t instanceCount, uint32_t firstVertex,
+                         uint32_t firstInstance)
+ {
+@@ -3127,6 +3127,17 @@ panvk_per_arch(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
+    panvk_cmd_draw(cmdbuf, &draw);
+ }
+ 
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
++                        uint32_t instanceCount, uint32_t firstVertex,
++                        uint32_t firstInstance)
++{
++   PANVK_JM_TIME_BEGIN();
++   panvk_timed_CmdDraw(commandBuffer, vertexCount, instanceCount, firstVertex, firstInstance);
++   PANVK_JM_TIME_END(US_DRAW);
++   PANVK_JM_STAT(N_DRAW);
++}
++
+ /* How many vertices a direct indexed draw has to shade.
+  *
+  * The vertex job shades a CONTIGUOUS RANGE and the tiler then resolves index i to varying slot
+@@ -3260,8 +3271,8 @@ cpu_index_range(struct panvk_cmd_buffer *cmdbuf, uint32_t first, uint32_t count,
+    }
+ }
+ 
+-VKAPI_ATTR void VKAPI_CALL
+-panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
++static void
++panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+                                uint32_t indexCount, uint32_t instanceCount,
+                                uint32_t firstIndex, int32_t vertexOffset,
+                                uint32_t firstInstance)
+@@ -3374,6 +3385,18 @@ panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+    panvk_cmd_draw(cmdbuf, &draw);
+ }
+ 
++VKAPI_ATTR void VKAPI_CALL
++panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
++                               uint32_t indexCount, uint32_t instanceCount,
++                               uint32_t firstIndex, int32_t vertexOffset,
++                               uint32_t firstInstance)
++{
++   PANVK_JM_TIME_BEGIN();
++   panvk_timed_CmdDrawIndexed(commandBuffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
++   PANVK_JM_TIME_END(US_DRAW);
++   PANVK_JM_STAT(N_DRAW);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdDrawIndirect)(VkCommandBuffer commandBuffer, VkBuffer _buffer,
+                                 VkDeviceSize offset, uint32_t drawCount,
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index afd3b4f..ab78176 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -231,6 +231,14 @@ panvk_log_jm_stats(void)
+              v[PANVK_JM_STAT_GS_JOB], v[PANVK_JM_STAT_TESS_DRAW], v[PANVK_JM_STAT_XFB_DRAW],
+              v[PANVK_JM_STAT_INDIRECT_DISPATCH]);
+ 
++   mesa_logi("panvk: cpu time inside the driver in 1 s: queue submit %u ms (waiting for an earlier "
++             "run of a command buffer %u ms), draw %u ms in %u calls, dispatch %u ms in %u calls, "
++             "end command buffer %u ms in %u calls",
++             v[PANVK_JM_STAT_US_SUBMIT] / 1000, v[PANVK_JM_STAT_US_SUBMIT_WAIT] / 1000,
++             v[PANVK_JM_STAT_US_DRAW] / 1000, v[PANVK_JM_STAT_N_DRAW],
++             v[PANVK_JM_STAT_US_DISPATCH] / 1000, v[PANVK_JM_STAT_N_DISPATCH],
++             v[PANVK_JM_STAT_US_END_CMD] / 1000, v[PANVK_JM_STAT_N_END_CMD]);
++
+    mesa_logi("panvk: indirect dispatches finished in 1 s: ran %u (largest %u invocations), did not "
+              "run %u (largest %u invocations)",
+              indirect_seen.done, indirect_seen.done_max, indirect_seen.not_run,
+@@ -496,7 +504,11 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
+       /* Its batches are reset below if they ran before, which must not happen under a GPU still
+        * running the previous submission of it (simultaneous use). */
+       if (d->cmdbufs[j]->kbase_seq)
++         {
++         PANVK_JM_TIME_BEGIN();
+          pan_kmod_kbase_wait_seq(dev->kmod.dev, d->cmdbufs[j]->kbase_seq);
++         PANVK_JM_TIME_END(US_SUBMIT_WAIT);
++      }
+    }
+ 
+    /* A wait the GPU has to keep (the CPU waited only for it to be submitted, see
+@@ -875,8 +887,8 @@ panvk_signal_event_syncobjs(struct panvk_gpu_queue *queue,
+    }
+ }
+ 
+-VkResult
+-panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
++static VkResult
++panvk_timed_gpu_queue_submit(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+ {
+    struct panvk_gpu_queue *queue = container_of(vk_queue, struct panvk_gpu_queue, vk);
+    struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
+@@ -985,6 +997,15 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
+    return VK_SUCCESS;
+ }
+ 
++VkResult
++panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
++{
++   PANVK_JM_TIME_BEGIN();
++   VkResult result = panvk_timed_gpu_queue_submit(vk_queue, submit);
++   PANVK_JM_TIME_END(US_SUBMIT);
++   return result;
++}
++
+ VkResult
+ panvk_per_arch(create_gpu_queue)(struct panvk_device *device,
+                                  const VkDeviceQueueCreateInfo *create_info,
+diff --git a/src/panfrost/vulkan/panvk_jm_stats.h b/src/panfrost/vulkan/panvk_jm_stats.h
+index e2bd242..b7dbf28 100644
+--- a/src/panfrost/vulkan/panvk_jm_stats.h
++++ b/src/panfrost/vulkan/panvk_jm_stats.h
+@@ -10,6 +10,8 @@
+ 
+ #include <stdint.h>
+ 
++#include "util/os_time.h"
++
+ #include "panvk_macros.h"
+ 
+ enum panvk_jm_stat {
+@@ -23,6 +25,15 @@ enum panvk_jm_stat {
+    PANVK_JM_STAT_COPY_ENTRIES_GPU, /* descriptors the GPU copy jobs copy */
+    PANVK_JM_STAT_REJECT_TABLE,     /* CPU copy refused: a table has no CPU pointer */
+    PANVK_JM_STAT_REJECT_SET,       /* CPU copy refused: a set the copy reads has no host pointer */
++   /* CPU time spent inside the driver's entry points, in microseconds, and the call counts. */
++   PANVK_JM_STAT_US_SUBMIT,
++   PANVK_JM_STAT_US_SUBMIT_WAIT, /* of it, waiting for an earlier run of the same command buffer */
++   PANVK_JM_STAT_US_DRAW,
++   PANVK_JM_STAT_N_DRAW,
++   PANVK_JM_STAT_US_DISPATCH,
++   PANVK_JM_STAT_N_DISPATCH,
++   PANVK_JM_STAT_US_END_CMD,
++   PANVK_JM_STAT_N_END_CMD,
+    PANVK_JM_STAT_COUNT,
+ };
+ 
+@@ -32,4 +43,9 @@ extern uint32_t panvk_per_arch(jm_stats)[PANVK_JM_STAT_COUNT];
+    __atomic_add_fetch(&panvk_per_arch(jm_stats)[PANVK_JM_STAT_##what], (n), __ATOMIC_RELAXED)
+ #define PANVK_JM_STAT(what) PANVK_JM_STAT_ADD(what, 1)
+ 
++/* Time a call: PANVK_JM_TIME_BEGIN(); ...; PANVK_JM_TIME_END(US_DRAW); */
++#define PANVK_JM_TIME_BEGIN() const int64_t panvk_jm_t0 = os_time_get_nano()
++#define PANVK_JM_TIME_END(what)                                                                    \
++   PANVK_JM_STAT_ADD(what, (uint32_t)((os_time_get_nano() - panvk_jm_t0) / 1000))
++
+ #endif
