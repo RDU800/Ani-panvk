@@ -1,0 +1,25 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+index 3759e8a..5cb751b 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+@@ -335,6 +335,20 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+       PANVK_JM_STAT(INDIRECT_DISPATCH);
+ #if PAN_ARCH <= 7
+       indirect_dep = emit_indirect_dispatch_flush_job(cmdbuf, indirect_dep);
++
++      /* The dispatch job goes in an atom of its own, started after the atom with the helper has
++       * finished. The helper rewrites the dispatch job's header and invocation in memory, and
++       * on this GPU the job manager did not start the patched job (job read fault) in every
++       * submission that ZeroFG's frame generation made: the helper and the flush had finished
++       * and the job, with a type and a size the helper had written, never ran. A job read when
++       * its atom starts is read after the kernel has flushed the caches for that atom, which a
++       * job in the middle of a chain is not. The dependency between the two atoms is the order
++       * the atoms of a submission already have. The thread storage the job points at (its
++       * descriptor, and the stack and workgroup memory it names) belongs to the first batch and
++       * is complete when that batch closes. */
++      panvk_per_arch(cmd_close_batch)(cmdbuf);
++      batch = panvk_per_arch(cmd_open_batch)(cmdbuf);
++      indirect_dep = 0;
+ #endif
+    }
+ 
