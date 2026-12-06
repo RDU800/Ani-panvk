@@ -7,7 +7,7 @@ Every new build isn't a massive list of patches. Instade 1 or 2, maybe 3 patches
 Ok, 1st thing 1st. I used Dxvk 2.4.1 gplaysync and vkd3d 2.14.1 and d7vk 1.9
 First thing you need to know here is, this will run most of the game you need. A x86 container will handel direct 8-12. No problem if the application is 64bit. 32bit applications crash on directX 10 and direct 7 doesn't work. A x86 container is recommended for directx 8 and 9 applications.
 For arm64 containers Everything runs. From direct 7 to 12, vulkan and openGL, everything works. Now here comes the buuuuuuut,
-arm64 container aren't recommended for directx 7,8 and 9. These container give off the worse performce for these, so.... Stay away and use these container for direct 10 and futhur. Yes, for newer games too.
+arm64 container aren't recommended for directx 7,8 and 9 on compmpatabilty mode and the rest. performance mode handels it fine. These container give off the worse performce for these, so.... Stay away and use these container for direct 10 and futhur. Yes, for newer games too.
 These should cover most of it. Now, There are some issues I need to iron out. But, I am working on it. There is a issue with 2d games. Yes, 2d games. Some games render on a black screen.
 
 # Android ports
