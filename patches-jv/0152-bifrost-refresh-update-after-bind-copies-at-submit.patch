@@ -1,0 +1,228 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index 2546cd2..c033697 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -328,9 +328,9 @@ single_desc_copy(nir_builder *b, nir_def *desc_copy_idx)
+  */
+ static bool
+ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+-                 const struct panvk_descriptor_state *desc_state,
++                 const struct panvk_descriptor_set *const *sets,
+                  const struct panvk_shader_desc_state *sds,
+-                 const struct pan_nir_desc_copy_info *ci)
++                 const struct pan_nir_desc_copy_info *ci, uint32_t *read_sets_out)
+ {
+    const uint32_t *map = panvk_priv_mem_host_addr(desc_info->others.map);
+    if (!map)
+@@ -355,14 +355,16 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+    for (uint32_t k = 0; k < map_total; k++)
+       read_sets |= BITFIELD_BIT(map[k] >> 28);
+ 
+-   for (uint32_t s = 0; s < ARRAY_SIZE(desc_state->sets); s++) {
++   for (uint32_t s = 0; s < MAX_SETS; s++) {
+       if (!(read_sets & BITFIELD_BIT(s)))
+          continue;
+-      if (desc_state->sets[s] && !desc_state->sets[s]->descs.host) {
++      if (sets[s] && !sets[s]->descs.host) {
+          PANVK_JM_STAT(REJECT_SET);
+          return false;
+       }
+    }
++   if (read_sets_out)
++      *read_sets_out = read_sets;
+ 
+    const uint32_t *lim = ci->desc_copy.limits;
+    const uint32_t total = lim[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
+@@ -382,7 +384,7 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+       const uint32_t set_idx = map[k] >> 28;
+       const uint32_t src_idx = map[k] & 0xfffffff;
+       const struct panvk_descriptor_set *set =
+-         set_idx < ARRAY_SIZE(desc_state->sets) ? desc_state->sets[set_idx] : NULL;
++         set_idx < MAX_SETS ? sets[set_idx] : NULL;
+       const uint32_t *src =
+          set && src_idx < set->desc_count
+             ? (const uint32_t *)((const uint8_t *)set->descs.host +
+@@ -577,10 +579,54 @@ panvk_per_arch(meta_get_copy_desc_job)(
+          entries -= desc_info->others.count[t];
+    }
+ 
+-   if (copy_desc_on_cpu(desc_info, desc_state, shader_desc_state, &copy_info)) {
++   uint32_t read_sets = 0;
++   if (copy_desc_on_cpu(desc_info, (const struct panvk_descriptor_set *const *)desc_state->sets,
++                        shader_desc_state, &copy_info, &read_sets)) {
+       PANVK_JM_STAT(COPY_CPU);
+       PANVK_JM_STAT_ADD(COPY_ENTRIES_CPU, entries);
+ 
++      /* A copy of an update-after-bind set is only as good as the set was when it was made:
++       * keep what it was made from, so the submit can redo it if the set was written since. */
++      bool uab = false;
++      for (uint32_t s = 0; s < MAX_SETS; s++) {
++         if (!(read_sets & BITFIELD_BIT(s)))
++            continue;
++         const struct panvk_descriptor_set *set = desc_state->sets[s];
++         if (set && set->layout &&
++             (set->layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT))
++            uab = true;
++      }
++      if (uab) {
++         struct panvk_uab_copy_record rec = {
++            .desc_info = desc_info,
++            .read_sets = read_sets,
++            .attrib_buf_idx_offset = copy_info.desc_copy.attrib_buf_idx_offset,
++            .sds = *shader_desc_state,
++         };
++         memcpy(rec.limits, copy_info.desc_copy.limits, sizeof(rec.limits));
++         for (uint32_t s = 0; s < MAX_SETS; s++) {
++            if (!(read_sets & BITFIELD_BIT(s)))
++               continue;
++            rec.sets[s] = desc_state->sets[s];
++            rec.serials[s] = desc_state->sets[s] ? desc_state->sets[s]->serial : 0;
++         }
++
++         /* The same copy again (the next draw of the same shader with the same tables): once. */
++         const unsigned n = util_dynarray_num_elements(&cmdbuf->uab_copies, struct panvk_uab_copy_record);
++         bool dup = false;
++         if (n) {
++            const struct panvk_uab_copy_record *last =
++               util_dynarray_element(&cmdbuf->uab_copies, struct panvk_uab_copy_record, n - 1);
++            dup = last->desc_info == rec.desc_info && last->read_sets == rec.read_sets &&
++                  !memcmp(last->sets, rec.sets, sizeof(rec.sets)) &&
++                  !memcmp(last->serials, rec.serials, sizeof(rec.serials)) &&
++                  !memcmp(last->sds.tables_cpu, rec.sds.tables_cpu, sizeof(rec.sds.tables_cpu)) &&
++                  last->sds.tables_prefilled == rec.sds.tables_prefilled;
++         }
++         if (!dup)
++            util_dynarray_append(&cmdbuf->uab_copies, struct panvk_uab_copy_record, rec);
++      }
++
+       /* The texture table is now filled: keep it for the next draws that need the same one. */
+       if (shader_desc_state->tex_key.key &&
+           !(shader_desc_state->tables_prefilled &
+@@ -649,3 +695,36 @@ panvk_per_arch(meta_get_copy_desc_job)(
+ 
+    return VK_SUCCESS;
+ }
++
++void
++panvk_per_arch(cmd_refresh_uab_copies)(struct panvk_cmd_buffer *cmdbuf)
++{
++   bool redone = false;
++
++   util_dynarray_foreach(&cmdbuf->uab_copies, struct panvk_uab_copy_record, rec) {
++      bool changed = false;
++      for (uint32_t s = 0; s < MAX_SETS; s++) {
++         if ((rec->read_sets & BITFIELD_BIT(s)) && rec->sets[s] &&
++             rec->sets[s]->serial != rec->serials[s])
++            changed = true;
++      }
++      if (!changed)
++         continue;
++
++      struct pan_nir_desc_copy_info ci = {0};
++      memcpy(ci.desc_copy.limits, rec->limits, sizeof(rec->limits));
++      ci.desc_copy.attrib_buf_idx_offset = rec->attrib_buf_idx_offset;
++
++      if (copy_desc_on_cpu(rec->desc_info, rec->sets, &rec->sds, &ci, NULL)) {
++         for (uint32_t s = 0; s < MAX_SETS; s++) {
++            if (rec->read_sets & BITFIELD_BIT(s))
++               rec->serials[s] = rec->sets[s] ? rec->sets[s]->serial : 0;
++         }
++         redone = true;
++      }
++   }
++
++   /* The tables were written after the command buffer's memory was flushed at its end. */
++   if (redone)
++      panvk_pool_flush_maps(&cmdbuf->desc_pool);
++}
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index 8df1b9e..0a3974d 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -128,12 +128,32 @@ struct panvk_pending_tiler {
+ };
+ #endif
+ 
++#if PAN_ARCH <= 7
++/* A descriptor copy done on the CPU for sets that may be updated after they were bound
++ * (update-after-bind): what it was made from, so that the submission can redo it for the sets that
++ * changed between recording and the submit. */
++struct panvk_uab_copy_record {
++   const struct panvk_shader_desc_info *desc_info;
++   const struct panvk_descriptor_set *sets[MAX_SETS];
++   uint64_t serials[MAX_SETS];
++   uint32_t read_sets;
++   uint32_t limits[PANVK_BIFROST_DESC_TABLE_COUNT];
++   uint32_t attrib_buf_idx_offset;
++   struct panvk_shader_desc_state sds;
++};
++#endif
++
+ struct panvk_cmd_buffer {
+    struct vk_command_buffer vk;
+ 
+    /* kbase: the last submission that ran this command buffer (0 if none). */
+    uint64_t kbase_seq;
+ 
++#if PAN_ARCH <= 7
++   /* struct panvk_uab_copy_record, one per descriptor copy that read an update-after-bind set. */
++   struct util_dynarray uab_copies;
++#endif
++
+    struct panvk_pool desc_pool;
+    struct panvk_pool varying_pool;
+    struct panvk_pool tls_pool;
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index c12b5b1..60ace83 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -572,6 +572,9 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
+       vk_free(&cmdbuf->vk.pool->alloc, batch);
+    }
+ 
++#if PAN_ARCH <= 7
++   util_dynarray_clear(&cmdbuf->uab_copies);
++#endif
+    panvk_pool_reset(&cmdbuf->desc_pool);
+    panvk_pool_reset(&cmdbuf->tls_pool);
+    panvk_pool_reset(&cmdbuf->varying_pool);
+@@ -601,6 +604,9 @@ panvk_destroy_cmdbuf(struct vk_command_buffer *vk_cmdbuf)
+ #if PAN_ARCH < 9
+    panvk_shader_link_cleanup(&cmdbuf->state.gfx.link);
+ #endif
++#if PAN_ARCH <= 7
++   util_dynarray_fini(&cmdbuf->uab_copies);
++#endif
+ 
+    panvk_pool_cleanup(&cmdbuf->desc_pool);
+    panvk_pool_cleanup(&cmdbuf->tls_pool);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 93ca321..44534a1 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -529,6 +529,10 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
+    for (uint32_t j = 0; j < nr_cmdbufs; ++j) {
+       struct panvk_cmd_buffer *cmdbuf = d->cmdbufs[j];
+ 
++#if PAN_ARCH <= 7
++      panvk_per_arch(cmd_refresh_uab_copies)(cmdbuf);
++#endif
++
+       list_for_each_entry(struct panvk_batch, batch, &cmdbuf->batches, node) {
+          panvk_queue_prepare_batch(dev, cmdbuf, batch);
+ 
+diff --git a/src/panfrost/vulkan/panvk_cmd_desc_state.h b/src/panfrost/vulkan/panvk_cmd_desc_state.h
+index 07c6414..9671e49 100644
+--- a/src/panfrost/vulkan/panvk_cmd_desc_state.h
++++ b/src/panfrost/vulkan/panvk_cmd_desc_state.h
+@@ -104,6 +104,10 @@ VkResult panvk_per_arch(cmd_prepare_dyn_ssbos)(
+    const struct panvk_shader_desc_info *desc_info,
+    struct panvk_shader_desc_state *shader_desc_state);
+ 
++/* Before a submit: redo the CPU descriptor copies of the update-after-bind sets that were written
++ * after the command buffer was recorded. */
++void panvk_per_arch(cmd_refresh_uab_copies)(struct panvk_cmd_buffer *cmdbuf);
++
+ VkResult panvk_per_arch(cmd_prepare_shader_desc_tables)(
+    struct panvk_cmd_buffer *cmdbuf,
+    const struct panvk_descriptor_state *desc_state,
