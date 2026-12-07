@@ -92,7 +92,7 @@ index 2546cd2..c033697 100644
 +                  last->sds.tables_prefilled == rec.sds.tables_prefilled;
 +         }
 +         if (!dup)
-+            util_dynarray_append(&cmdbuf->uab_copies, struct panvk_uab_copy_record, rec);
++            util_dynarray_append(&cmdbuf->uab_copies, rec);
 +      }
 +
        /* The texture table is now filled: keep it for the next draws that need the same one. */
