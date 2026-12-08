@@ -1,0 +1,110 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index 8204f5e..b84a121 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -26,28 +26,38 @@
+ #include "vk_command_buffer.h"
+ #include "vk_command_pool.h"
+ 
+-static void
++static bool
+ cmd_desc_state_bind_sets(struct panvk_descriptor_state *desc_state,
+                          const VkBindDescriptorSetsInfoKHR *info)
+ {
++   bool changed = false;
+    unsigned dynoffset_idx = 0;
+    for (unsigned i = 0; i < info->descriptorSetCount; ++i) {
+       unsigned set_idx = i + info->firstSet;
+       VK_FROM_HANDLE(panvk_descriptor_set, set, info->pDescriptorSets[i]);
+ 
+-      /* Invalidate the push set. */
+-      if (desc_state->sets[set_idx] &&
+-          desc_state->sets[set_idx] == desc_state->push_sets[set_idx])
+-         desc_state->push_sets[set_idx]->descs.dev = 0;
++      if (desc_state->sets[set_idx] != set) {
++         /* Invalidate the push set. */
++         if (desc_state->sets[set_idx] &&
++             desc_state->sets[set_idx] == desc_state->push_sets[set_idx])
++            desc_state->push_sets[set_idx]->descs.dev = 0;
+ 
+-      desc_state->sets[set_idx] = set;
++         desc_state->sets[set_idx] = set;
++         changed = true;
++      }
+ 
+       if (set) {
+          for (unsigned b = 0; b < set->layout->dyn_buf_count; b++) {
+-            desc_state->dyn_buf_offsets[set_idx][b] =
+-               info->pDynamicOffsets[dynoffset_idx++];
++            uint32_t offset = info->pDynamicOffsets[dynoffset_idx++];
++            if (desc_state->dyn_buf_offsets[set_idx][b] != offset) {
++               desc_state->dyn_buf_offsets[set_idx][b] = offset;
++               changed = true;
++            }
++         }
++         if (desc_state->dyn_ssbos[set_idx] != set->layout->dyn_ssbos) {
++            desc_state->dyn_ssbos[set_idx] = set->layout->dyn_ssbos;
++            changed = true;
+          }
+-         desc_state->dyn_ssbos[set_idx] = set->layout->dyn_ssbos;
+       }
+    }
+ 
+    assert(dynoffset_idx == info->dynamicOffsetCount);
++   return changed;
+ }
+ 
+ static struct panvk_descriptor_set *
+@@ -370,18 +380,18 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
+ 
+    /* TODO: Invalidate only if the shader tables are disturbed */
+    if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
+-      cmd_desc_state_bind_sets(&cmdbuf->state.gfx.desc_state,
+-                               pBindDescriptorSetsInfo);
+-
+-      gfx_state_set_dirty(cmdbuf, DESC_STATE);
++      if (cmd_desc_state_bind_sets(&cmdbuf->state.gfx.desc_state,
++                                   pBindDescriptorSetsInfo))
++         gfx_state_set_dirty(cmdbuf, DESC_STATE);
+    }
+ 
+    if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) {
+-      cmd_desc_state_bind_sets(&cmdbuf->state.compute.desc_state,
+-                               pBindDescriptorSetsInfo);
+-
+-      compute_state_set_dirty(cmdbuf, DESC_STATE);
++      if (cmd_desc_state_bind_sets(&cmdbuf->state.compute.desc_state,
++                                   pBindDescriptorSetsInfo))
++         compute_state_set_dirty(cmdbuf, DESC_STATE);
+    }
+ }
+ 
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+index 4b61f2d..8c90a11 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+@@ -111,19 +111,22 @@ panvk_per_arch(CmdPushConstants2KHR)(
+ {
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
++   uint8_t *data =
++      (uint8_t *)cmdbuf->state.push_constants.data + pPushConstantsInfo->offset;
++
++   if (!memcmp(data, pPushConstantsInfo->pValues, pPushConstantsInfo->size))
++      return;
++
+    if (pPushConstantsInfo->stageFlags & VK_SHADER_STAGE_VERTEX_BIT)
+       gfx_state_set_dirty(cmdbuf, VS_PUSH_UNIFORMS);
+ 
+    if (pPushConstantsInfo->stageFlags & VK_SHADER_STAGE_FRAGMENT_BIT)
+       gfx_state_set_dirty(cmdbuf, FS_PUSH_UNIFORMS);
+ 
+    if (pPushConstantsInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
+       compute_state_set_dirty(cmdbuf, PUSH_UNIFORMS);
+ 
+-   uint8_t *data =
+-      (uint8_t *)cmdbuf->state.push_constants.data + pPushConstantsInfo->offset;
+-
+    memcpy(data, pPushConstantsInfo->pValues, pPushConstantsInfo->size);
+ }
+
