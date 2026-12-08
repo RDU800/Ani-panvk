@@ -49,16 +49,16 @@ index 8204f5e..b84a121 100644
 -         desc_state->dyn_ssbos[set_idx] = set->layout->dyn_ssbos;
        }
     }
-  
+   
     assert(dynoffset_idx == info->dynamicOffsetCount);
 +   return changed;
 @@ -365,18 +375,18 @@
- }
-  
+  }
+   
  static struct panvk_descriptor_set *
-  
-    /* TODO: Invalidate only if the shader tables are disturbed */
-    if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
+   
+     /* TODO: Invalidate only if the shader tables are disturbed */
+     if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
 -      cmd_desc_state_bind_sets(&cmdbuf->state.gfx.desc_state,
 -                               pBindDescriptorSetsInfo);
 -
