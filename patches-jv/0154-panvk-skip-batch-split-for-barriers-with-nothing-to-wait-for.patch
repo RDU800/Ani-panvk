@@ -1,0 +1,45 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 19855b2..7a92b8b 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -524,17 +524,35 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+     * FIXME: We can probably do better with a CacheFlush job that has the
+     * barrier flag set to true.
+     */
+-   VkPipelineStageFlags2 dst = 0;
+-   for (uint32_t i = 0; i < pDependencyInfo->memoryBarrierCount; i++)
++   VkPipelineStageFlags2 src = 0, dst = 0;
++   for (uint32_t i = 0; i < pDependencyInfo->memoryBarrierCount; i++) {
++      src |= pDependencyInfo->pMemoryBarriers[i].srcStageMask;
+       dst |= pDependencyInfo->pMemoryBarriers[i].dstStageMask;
+-   for (uint32_t i = 0; i < pDependencyInfo->bufferMemoryBarrierCount; i++)
++   }
++   for (uint32_t i = 0; i < pDependencyInfo->bufferMemoryBarrierCount; i++) {
++      src |= pDependencyInfo->pBufferMemoryBarriers[i].srcStageMask;
+       dst |= pDependencyInfo->pBufferMemoryBarriers[i].dstStageMask;
+-   for (uint32_t i = 0; i < pDependencyInfo->imageMemoryBarrierCount; i++)
++   }
++   for (uint32_t i = 0; i < pDependencyInfo->imageMemoryBarrierCount; i++) {
++      src |= pDependencyInfo->pImageMemoryBarriers[i].srcStageMask;
+       dst |= pDependencyInfo->pImageMemoryBarriers[i].dstStageMask;
++   }
++
++   p_atomic_inc(&panvk_stat_barriers);
++
++   /* A barrier with no work before it to wait for does not need the batch split: its source is
++    * nothing, the top of the pipe or the host (the layout transition of an image that is new to
++    * the command buffer, the acquire of a swapchain image, a host write the submit has made
++    * visible), or it has no barriers at all. Splitting there would end a render pass, store
++    * and reload its tiles, and cost a vertex and a fragment atom for nothing. */
++   if (!(src & ~(VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_HOST_BIT))) {
++      panvk_stats_tick(vk_device_to_handle(cmdbuf->vk.base.device));
++      return;
++   }
++
+    if (dst & ~PANVK_FRAG_ONLY_STAGES)
+       cmdbuf->pending_frag_wait = true;
+ 
+-   p_atomic_inc(&panvk_stat_barriers);
+    if (cmdbuf->cur_batch) {
+       if (cmdbuf->cur_batch->vtc_jc.first_job || cmdbuf->cur_batch->fb.desc.gpu)
+          p_atomic_inc(&panvk_stat_barrier_splits);

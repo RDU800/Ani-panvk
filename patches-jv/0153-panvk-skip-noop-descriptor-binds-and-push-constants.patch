@@ -1,0 +1,149 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index 939ddb0..6d68b10 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -25,15 +25,24 @@
+ #include "vk_command_buffer.h"
+ #include "vk_command_pool.h"
+ 
+-static void
++/* Returns the set indices whose binding changed. A set bound again, with the same dynamic offsets,
++ * changes nothing for the draws that follow: its descriptors cannot change while it is bound,
++ * except in a set that is update-after-bind, which always counts as changed. */
++static uint32_t
+ cmd_desc_state_bind_sets(struct panvk_descriptor_state *desc_state,
+                          const VkBindDescriptorSetsInfoKHR *info)
+ {
++   uint32_t changed = 0;
+    unsigned dynoffset_idx = 0;
+    for (unsigned i = 0; i < info->descriptorSetCount; ++i) {
+       unsigned set_idx = i + info->firstSet;
+       VK_FROM_HANDLE(panvk_descriptor_set, set, info->pDescriptorSets[i]);
+ 
++      bool same = set && desc_state->sets[set_idx] == set &&
++                  desc_state->push_sets[set_idx] != set &&
++                  !(set->layout->flags &
++                    VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT);
++
+       /* Invalidate the push set. */
+       if (desc_state->sets[set_idx] &&
+           desc_state->sets[set_idx] == desc_state->push_sets[set_idx])
+@@ -43,15 +52,48 @@ cmd_desc_state_bind_sets(struct panvk_descriptor_state *desc_state,
+ 
+       if (set) {
+          for (unsigned b = 0; b < set->layout->dyn_buf_count; b++) {
+-            desc_state->dyn_buf_offsets[set_idx][b] =
+-               info->pDynamicOffsets[dynoffset_idx++];
++            const uint32_t offset = info->pDynamicOffsets[dynoffset_idx++];
++            if (desc_state->dyn_buf_offsets[set_idx][b] != offset)
++               same = false;
++            desc_state->dyn_buf_offsets[set_idx][b] = offset;
+          }
+          desc_state->dyn_ssbos[set_idx] = set->layout->dyn_ssbos;
+       }
++
++      if (!same)
++         changed |= BITFIELD_BIT(set_idx);
+    }
+ 
+    assert(dynoffset_idx == info->dynamicOffsetCount);
++   return changed;
++}
++
++#if PAN_ARCH <= 7
++/* The sets the bound graphics shaders read. Everything when a geometry or tessellation shader is
++ * bound: those run as other shaders (the emulation) with their own descriptors. */
++static uint32_t
++gfx_shaders_used_sets(const struct panvk_cmd_buffer *cmdbuf)
++{
++   const struct panvk_cmd_graphics_state *gfx = &cmdbuf->state.gfx;
++
++   if (gfx->gs.shader || gfx->gs.app_shader || gfx->tess.tcs || gfx->tess.tes)
++      return ~0u;
++
++   uint32_t used = 0;
++   if (gfx->vs.shader)
++      used |= gfx->vs.shader->desc_info.used_set_mask;
++   if (gfx->fs.shader)
++      used |= gfx->fs.shader->desc_info.used_set_mask;
++   return used;
++}
++
++static uint32_t
++compute_shader_used_sets(const struct panvk_cmd_buffer *cmdbuf)
++{
++   const struct panvk_shader *cs = cmdbuf->state.compute.shader;
++   return cs ? cs->desc_info.used_set_mask : 0;
+ }
++#endif
+ 
+ static struct panvk_descriptor_set *
+ cmd_get_push_desc_set(struct vk_command_buffer *vk_cmdbuf,
+@@ -379,19 +421,28 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
+ {
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+-   /* TODO: Invalidate only if the shader tables are disturbed */
++   /* The shader tables are disturbed only by a set that changed and that a bound shader reads
++    * (a shader bound later makes its tables from the sets as they are then). */
+    if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
+-      cmd_desc_state_bind_sets(&cmdbuf->state.gfx.desc_state,
+-                               pBindDescriptorSetsInfo);
+-
+-      gfx_state_set_dirty(cmdbuf, DESC_STATE);
++      const uint32_t changed = cmd_desc_state_bind_sets(&cmdbuf->state.gfx.desc_state,
++                                                        pBindDescriptorSetsInfo);
++#if PAN_ARCH <= 7
++      if (changed & gfx_shaders_used_sets(cmdbuf))
++#else
++      if (changed)
++#endif
++         gfx_state_set_dirty(cmdbuf, DESC_STATE);
+    }
+ 
+    if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) {
+-      cmd_desc_state_bind_sets(&cmdbuf->state.compute.desc_state,
+-                               pBindDescriptorSetsInfo);
+-
+-      compute_state_set_dirty(cmdbuf, DESC_STATE);
++      const uint32_t changed = cmd_desc_state_bind_sets(&cmdbuf->state.compute.desc_state,
++                                                        pBindDescriptorSetsInfo);
++#if PAN_ARCH <= 7
++      if (changed & compute_shader_used_sets(cmdbuf))
++#else
++      if (changed)
++#endif
++         compute_state_set_dirty(cmdbuf, DESC_STATE);
+    }
+ }
+ 
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+index 78853c7..eec8fc6 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+@@ -114,6 +114,15 @@ panvk_per_arch(CmdPushConstants2KHR)(
+ {
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
++   uint8_t *data =
++      (uint8_t *)cmdbuf->state.push_constants.data + pPushConstantsInfo->offset;
++
++   /* The same bytes again: what was uploaded for the last draw is still right, so the push
++    * uniforms do not need to be built and uploaded for the next one. A state that is waiting
++    * to be uploaded stays marked as it is. */
++   if (!memcmp(data, pPushConstantsInfo->pValues, pPushConstantsInfo->size))
++      return;
++
+    if (pPushConstantsInfo->stageFlags & VK_SHADER_STAGE_VERTEX_BIT)
+       gfx_state_set_dirty(cmdbuf, VS_PUSH_UNIFORMS);
+ 
+@@ -123,9 +132,6 @@ panvk_per_arch(CmdPushConstants2KHR)(
+    if (pPushConstantsInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
+       compute_state_set_dirty(cmdbuf, PUSH_UNIFORMS);
+ 
+-   uint8_t *data =
+-      (uint8_t *)cmdbuf->state.push_constants.data + pPushConstantsInfo->offset;
+-
+    memcpy(data, pPushConstantsInfo->pValues, pPushConstantsInfo->size);
+ }
+ 
