@@ -32,9 +32,7 @@ index 939ddb0..6d68b10 100644
           desc_state->push_sets[set_idx] = NULL;
 +         same = false;
 +      }
- 
-       if (set) {
-          for (unsigned b = 0; b < set->layout->dyn_buf_count; b++) {
+  
 @@ -43,15 +55,48 @@ cmd_desc_state_bind_sets(struct panvk_descriptor_state *desc_state,
  
        if (set) {
