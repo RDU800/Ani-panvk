@@ -1,0 +1,152 @@
+diff --git a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+index c033697..bbda041 100644
+--- a/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
++++ b/src/panfrost/vulkan/bifrost/panvk_vX_meta_desc_copy.c
+@@ -351,9 +351,14 @@ copy_desc_on_cpu(const struct panvk_shader_desc_info *desc_info,
+     * bound: one bound set without one (a set the shader never touches) sent every draw of
+     * the command buffer to the GPU copy job. */
+    uint32_t read_sets = 0;
+-   const uint32_t map_total = ci->desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
+-   for (uint32_t k = 0; k < map_total; k++)
+-      read_sets |= BITFIELD_BIT(map[k] >> 28);
++   if (desc_info->others.map_summary_valid) {
++      /* Made with the shader; the scan below is thousands of entries for a bindless shader. */
++      read_sets = desc_info->others.all_read_sets;
++   } else {
++      const uint32_t map_total = ci->desc_copy.limits[PANVK_BIFROST_DESC_TABLE_COUNT - 1];
++      for (uint32_t k = 0; k < map_total; k++)
++         read_sets |= BITFIELD_BIT(map[k] >> 28);
++   }
+ 
+    for (uint32_t s = 0; s < MAX_SETS; s++) {
+       if (!(read_sets & BITFIELD_BIT(s)))
+diff --git a/src/panfrost/vulkan/panvk_shader.h b/src/panfrost/vulkan/panvk_shader.h
+index e95a55c..9b587f6 100644
+--- a/src/panfrost/vulkan/panvk_shader.h
++++ b/src/panfrost/vulkan/panvk_shader.h
+@@ -399,6 +399,14 @@ struct panvk_shader_desc_info {
+    struct {
+       struct panvk_priv_mem map;
+       uint32_t count[PANVK_BIFROST_DESC_TABLE_COUNT];
++      /* A summary of the copy map, made once when the shader is made (the map never changes):
++       * the hash of its texture entries, and the sets its texture entries and the whole map
++       * read. Every draw used to scan the map again for them, thousands of entries for a
++       * bindless shader. map_summary_valid is false until panvk_shader_desc_map_summarize ran. */
++      uint64_t tex_map_hash;
++      uint32_t tex_read_sets;
++      uint32_t all_read_sets;
++      bool map_summary_valid;
+    } others;
+ #else
+    struct {
+@@ -418,6 +426,55 @@ struct panvk_shader_desc_info {
+ #endif
+ };
+ 
++#if PAN_ARCH < 9
++/* The summary of the copy map (see panvk_shader_desc_info::others): the hash of the texture
++ * entries (the same hash the texture table cache key started from), and the sets read. */
++static inline bool
++panvk_shader_desc_map_scan(const struct panvk_shader_desc_info *desc_info,
++                           uint64_t *tex_hash, uint32_t *tex_sets,
++                           uint32_t *all_sets)
++{
++   const uint32_t *map = panvk_priv_mem_host_addr(desc_info->others.map);
++   if (!map)
++      return false;
++
++   uint32_t total = 0, first = 0;
++   for (uint32_t t = 0; t < PANVK_BIFROST_DESC_TABLE_COUNT; t++) {
++      if (t < PANVK_BIFROST_DESC_TABLE_TEXTURE)
++         first += desc_info->others.count[t];
++      total += desc_info->others.count[t];
++   }
++   const uint32_t tex_count =
++      desc_info->others.count[PANVK_BIFROST_DESC_TABLE_TEXTURE];
++
++   uint64_t h = 0x9e3779b97f4a7c15ull ^ tex_count;
++   uint32_t all = 0, tex = 0;
++   for (uint32_t k = 0; k < total; k++) {
++      all |= 1u << (map[k] >> 28);
++      if (k >= first && k < first + tex_count) {
++         h = (h ^ map[k]) * 0x100000001b3ull;
++         h ^= h >> 29;
++         tex |= 1u << (map[k] >> 28);
++      }
++   }
++
++   *tex_hash = h;
++   *tex_sets = tex;
++   *all_sets = all;
++   return true;
++}
++
++static inline void
++panvk_shader_desc_map_summarize(struct panvk_shader_desc_info *desc_info)
++{
++   desc_info->others.map_summary_valid = false;
++   if (panvk_shader_desc_map_scan(desc_info, &desc_info->others.tex_map_hash,
++                                  &desc_info->others.tex_read_sets,
++                                  &desc_info->others.all_read_sets))
++      desc_info->others.map_summary_valid = true;
++}
++#endif
++
+ struct panvk_shader_variant {
+    struct pan_shader_info info;
+ 
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index 4002991..2beb1f6 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -189,16 +189,16 @@ panvk_tex_table_key(const struct panvk_descriptor_state *desc_state,
+    if (!map)
+       return false;
+ 
+-   uint32_t first = 0;
+-   for (uint32_t t = 0; t < PANVK_BIFROST_DESC_TABLE_TEXTURE; t++)
+-      first += desc_info->others.count[t];
+-
+-   uint64_t h = 0x9e3779b97f4a7c15ull ^ count;
+-   uint32_t read_sets = 0;
+-   for (uint32_t k = first; k < first + count; k++) {
+-      h = (h ^ map[k]) * 0x100000001b3ull;
+-      h ^= h >> 29;
+-      read_sets |= BITFIELD_BIT(map[k] >> 28);
++   /* The hash of the map's texture entries and the sets they read were made with the shader:
++    * scanning thousands of entries on every draw was a large part of a draw's CPU time. */
++   uint64_t h;
++   uint32_t read_sets;
++   if (desc_info->others.map_summary_valid) {
++      h = desc_info->others.tex_map_hash;
++      read_sets = desc_info->others.tex_read_sets;
++   } else if (!panvk_shader_desc_map_scan(desc_info, &h, &read_sets,
++                                          &(uint32_t){0})) {
++      return false;
+    }
+ 
+    for (uint32_t i = 0; i < MAX_SETS; i++) {
+diff --git a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+index 4eac567..553375e 100644
+--- a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
++++ b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+@@ -1532,6 +1532,7 @@ upload_shader_desc_info(struct panvk_device *dev,
+       desc_info->others.map = panvk_pool_upload_aligned(
+          &dev->mempools.rw, lower_info->others[0].map,
+          copy_count * sizeof(uint32_t), sizeof(uint32_t));
++      panvk_shader_desc_map_summarize(desc_info);
+    }
+ 
+    assert(lower_info->dyn_ubos.count <=
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index e91e3ea..db36fe6 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -3129,6 +3129,7 @@ shader_desc_info_deserialize(struct panvk_device *dev,
+                                  others_count, copy_table) {
+          blob_copy_bytes(blob, copy_table, others_count * sizeof(*copy_table));
+       }
++      panvk_shader_desc_map_summarize(&shader->desc_info);
+    }
+ #else
+    shader->desc_info.dyn_bufs.count = blob_read_uint32(blob);
