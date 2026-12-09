@@ -54,12 +54,26 @@ index cb7f89b..43c4dd1 100644
  
  static inline struct pan_ptr
  panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
+@@ -24,11 +26,8 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
+       return (struct pan_ptr){0};
+ 
+    p_atomic_add(&panvk_cmd_alloc_bytes, info.size);
+-   p_atomic_add(&panvk_cmd_alloc_bytes_by_pool[pool == &cmdbuf->varying_pool ? 1 :
+-                                               pool == &cmdbuf->tls_pool ? 2 : 0],
+-                info.size);
+ 
+    struct pan_ptr ptr =
+       pan_pool_alloc_aligned(&pool->base, info.size, info.alignment);
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
 index ef4fe73..8ee63d7 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
-@@ -156,4 +156,5 @@ get_drm_device_ids(struct panvk_physical_device *device,
+@@ -156,6 +156,7 @@ get_drm_device_ids(struct panvk_physical_device *device,
  /* Diagnostics counters, read by the GPU log in jm/panvk_vX_gpu_queue.c. */
  uint32_t pan_jc_job_counts[16];
  uint64_t panvk_cmd_alloc_bytes;
 +uint64_t panvk_cmd_alloc_bytes_by_pool[3];
+ 
+ /* Diagnostics: how the disk cache directory was chosen, read by the shader compile log. */
+ char panvk_disk_cache_info[600] = "ENABLE_SHADER_CACHE or Android disk cache not built in";
+ 
