@@ -54,7 +54,7 @@ index cb7f89b..43c4dd1 100644
  
  static inline struct pan_ptr
  panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
-@@ -24,8 +26,11 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
+@@ -24,9 +26,6 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
        return (struct pan_ptr){0};
  
     p_atomic_add(&panvk_cmd_alloc_bytes, info.size);
