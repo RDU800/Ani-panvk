@@ -54,7 +54,7 @@ index cb7f89b..43c4dd1 100644
  
  static inline struct pan_ptr
  panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
-@@ -24,11 +26,8 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
+@@ -24,8 +26,11 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
        return (struct pan_ptr){0};
  
     p_atomic_add(&panvk_cmd_alloc_bytes, info.size);
@@ -76,4 +76,3 @@ index ef4fe73..8ee63d7 100644
  
  /* Diagnostics: how the disk cache directory was chosen, read by the shader compile log. */
  char panvk_disk_cache_info[600] = "ENABLE_SHADER_CACHE or Android disk cache not built in";
- 
