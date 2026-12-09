@@ -41,29 +41,6 @@ index 2a50482..1059b11 100644
     vk_logw(VK_LOG_OBJS(vk_device_to_handle(&dev->vk)),
             "panvk: gpu %.1f s: %llu submits, %.0f%% busy, latency avg %.1f ms max %.1f ms",
             (double)elapsed / 1e9, (unsigned long long)submits, busy, avg_ms, max_ms);
-diff --git a/src/panfrost/vulkan/panvk_cmd_alloc.h b/src/panfrost/vulkan/panvk_cmd_alloc.h
-index cb7f89b..43c4dd1 100644
---- a/src/panfrost/vulkan/panvk_cmd_alloc.h
-+++ b/src/panfrost/vulkan/panvk_cmd_alloc.h
-@@ -14,6 +14,8 @@
- 
- /* Diagnostics: bytes allocated from command buffer pools (panvk_physical_device.c). */
- extern uint64_t panvk_cmd_alloc_bytes;
-+/* ... and the same split by pool: descriptors and job data, varyings and positions, TLS. */
-+extern uint64_t panvk_cmd_alloc_bytes_by_pool[3];
- 
- static inline struct pan_ptr
- panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
-@@ -24,9 +26,6 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
-       return (struct pan_ptr){0};
- 
-    p_atomic_add(&panvk_cmd_alloc_bytes, info.size);
--   p_atomic_add(&panvk_cmd_alloc_bytes_by_pool[pool == &cmdbuf->varying_pool ? 1 :
--                                               pool == &cmdbuf->tls_pool ? 2 : 0],
--                info.size);
- 
-    struct pan_ptr ptr =
-       pan_pool_alloc_aligned(&pool->base, info.size, info.alignment);
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
 index ef4fe73..8ee63d7 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
