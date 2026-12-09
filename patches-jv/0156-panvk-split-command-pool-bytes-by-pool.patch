@@ -58,10 +58,8 @@ diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/p
 index ef4fe73..8ee63d7 100644
 --- a/src/panfrost/vulkan/panvk_physical_device.c
 +++ b/src/panfrost/vulkan/panvk_physical_device.c
-@@ -156,6 +156,7 @@ get_drm_device_ids(struct panvk_physical_device *device,
+@@ -156,4 +156,5 @@ get_drm_device_ids(struct panvk_physical_device *device,
  /* Diagnostics counters, read by the GPU log in jm/panvk_vX_gpu_queue.c. */
  uint32_t pan_jc_job_counts[16];
  uint64_t panvk_cmd_alloc_bytes;
 +uint64_t panvk_cmd_alloc_bytes_by_pool[3];
-
- 
