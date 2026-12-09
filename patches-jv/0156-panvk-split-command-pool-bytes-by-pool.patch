@@ -51,14 +51,14 @@ index cb7f89b..43c4dd1 100644
  extern uint64_t panvk_cmd_alloc_bytes;
 +/* ... and the same split by pool: descriptors and job data, varyings and positions, TLS. */
 +extern uint64_t panvk_cmd_alloc_bytes_by_pool[3];
- 
+  
  static inline struct pan_ptr
  panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
 @@ -24,6 +26,6 @@ panvk_cmd_alloc_from_pool(struct panvk_cmd_buffer *cmdbuf,
        return (struct pan_ptr){0};
- 
+  
     p_atomic_add(&panvk_cmd_alloc_bytes, info.size);
- 
+  
     struct pan_ptr ptr =
        pan_pool_alloc_aligned(&pool->base, info.size, info.alignment);
 diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
