@@ -1,0 +1,82 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..423ccb5 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -2927,7 +2927,7 @@ panvk_cmd_draw_indirect(struct panvk_cmd_buffer *cmdbuf,
+          return;
+       *(struct poly_heap *)h.cpu = (struct poly_heap){
+          .base = dev->poly_heap.buffer->addr.dev,
+-         .size = PANVK_POLY_HEAP_SIZE,
++         .size = dev->poly_heap.size,
+       };
+       cmdbuf->state.indirect_heap = h.gpu;
+    }
+diff --git a/src/panfrost/vulkan/panvk_device.h b/src/panfrost/vulkan/panvk_device.h
+index 55534e3..3f5f6e7 100644
+--- a/src/panfrost/vulkan/panvk_device.h
++++ b/src/panfrost/vulkan/panvk_device.h
+@@ -29,8 +29,12 @@
+ #include "util/u_printf.h"
+ #include "util/vma.h"
+ 
+-/* 128 MiB */
+-#define PANVK_POLY_HEAP_SIZE (1 << 27)
++/* The largest poly heap to try: 512 MiB, then half of it down to 128 MiB when the kernel will
++ * not make it (it was a fixed 128 MiB). The indirect draws of a command buffer take their
++ * varyings from it, so one frame of a game whose draws take the GPU index search can need a lot
++ * of it; kbase commits only what the GPU touches. */
++#define PANVK_POLY_HEAP_SIZE (1u << 29)
++#define PANVK_POLY_HEAP_MIN_SIZE (1u << 27)
+ 
+ struct panvk_precomp_cache;
+ struct panvk_device_draw_context;
+@@ -164,6 +168,8 @@ struct panvk_device {
+       VkResult init_result;
+ 
+       struct panvk_priv_bo *buffer;
++      /* The size the buffer could be made with. */
++      uint32_t size;
+ 
+       /* 'struct poly_heap' allocation */
+       struct panvk_priv_mem state;
+diff --git a/src/panfrost/vulkan/panvk_vX_device.c b/src/panfrost/vulkan/panvk_vX_device.c
+index cc7654e..bd9b28b 100644
+--- a/src/panfrost/vulkan/panvk_vX_device.c
++++ b/src/panfrost/vulkan/panvk_vX_device.c
+@@ -19,6 +19,7 @@
+ #include "vk_common_entrypoints.h"
+ #include "vk_drm_syncobj.h"
+ #include "kmod/kbase_kmod.h"
++#include "util/log.h"
+ #include "util/u_sync_provider.h"
+ 
+ #include "panvk_buffer.h"
+@@ -142,9 +143,16 @@ panvk_device_init_poly_heap_inner(struct panvk_device *dev)
+    uint32_t flags = PAN_KMOD_BO_FLAG_NO_MMAP | PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT;
+ #endif
+ 
+-   VkResult result = panvk_priv_bo_create(
+-      dev, PANVK_POLY_HEAP_SIZE, flags, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE,
+-      &dev->poly_heap.buffer);
++   VkResult result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   for (uint32_t size = PANVK_POLY_HEAP_SIZE; size >= PANVK_POLY_HEAP_MIN_SIZE; size >>= 1) {
++      result = panvk_priv_bo_create(dev, size, flags, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE,
++                                    &dev->poly_heap.buffer);
++      if (result == VK_SUCCESS) {
++         dev->poly_heap.size = size;
++         mesa_logi("panvk: poly heap %u MiB", size >> 20);
++         break;
++      }
++   }
+    if (result != VK_SUCCESS) {
+       return result;
+    }
+@@ -164,7 +172,7 @@ panvk_device_init_poly_heap_inner(struct panvk_device *dev)
+    struct poly_heap *state_cpu = panvk_priv_mem_host_addr(dev->poly_heap.state);
+    state_cpu->base = dev->poly_heap.buffer->addr.dev;
+    state_cpu->bottom = 0;
+-   state_cpu->size = PANVK_POLY_HEAP_SIZE;
++   state_cpu->size = dev->poly_heap.size;
+ 
+    return VK_SUCCESS;
+ }

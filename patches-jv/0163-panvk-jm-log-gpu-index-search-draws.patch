@@ -1,0 +1,37 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..c155c14 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -39,6 +39,7 @@
+ #include "pan_encoder.h"
+ #include "pan_format.h"
+ #include "pan_jc.h"
++#include "util/log.h"
+ #include "pan_props.h"
+ #include "pan_shader.h"
+ 
+@@ -3351,6 +3352,24 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+             .vertexOffset = vertexOffset,
+             .firstInstance = firstInstance,
+          };
++
++         /* The draws the GPU searches the indices of, with what they ask for: the first 40, then
++          * one in 256. Whatever goes wrong with them (the boss in Zandatsu) can be told from
++          * their numbers. */
++         static unsigned gpu_search_logged;
++         if (gpu_search_logged < 40 || (gpu_search_logged & 255) == 0) {
++            const struct vk_input_assembly_state *log_ia =
++               &cmdbuf->vk.dynamic_graphics_state.ia;
++            mesa_logi("panvk: GPU index search draw #%u: %u indices, %u instances, first index %u, "
++                      "vertex offset %d, first instance %u, index size %u, topology %d, restart %d, "
++                      "bound vertex range %u, index buffer size %u",
++                      gpu_search_logged, indexCount, instanceCount, firstIndex, vertexOffset,
++                      firstInstance, cmdbuf->state.gfx.ib.index_size,
++                      (int)log_ia->primitive_topology, (int)log_ia->primitive_restart_enable,
++                      vertex_range, (unsigned)cmdbuf->state.gfx.ib.size);
++         }
++         gpu_search_logged++;
++
+          struct panvk_draw_data idraw = {
+             .info = {
+                .index = panvk_draw_info_index(cmdbuf, 0),
