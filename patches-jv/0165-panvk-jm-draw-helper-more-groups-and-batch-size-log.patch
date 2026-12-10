@@ -1,0 +1,39 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..28ee6a4 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -45,6 +45,7 @@
+ #include "vk_format.h"
+ #include "vk_meta.h"
+ #include "vk_pipeline_layout.h"
++#include "util/log.h"
+ 
+ struct panvk_draw_data {
+    struct panvk_draw_info info;
+@@ -2816,8 +2817,8 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+ /* The batch's index scan and patch jobs (see panlib_draw_batch_patch), queued at its first
+  * indirect draw so they sit ahead of every draw that waits on them in the job chain; the draws
+  * are handed over at the batch's close. Returns the job the draws' vertex jobs wait on. */
+-#define PANVK_DRAW_BATCH_SCAN_GROUPS 64
+-#define PANVK_DRAW_BATCH_PATCH_GROUPS 4
++#define PANVK_DRAW_BATCH_SCAN_GROUPS 256
++#define PANVK_DRAW_BATCH_PATCH_GROUPS 16
+ 
+ static unsigned
+ draw_helper_ready_job(struct panvk_cmd_buffer *cmdbuf)
+@@ -2865,6 +2866,15 @@ panvk_per_arch(cmd_finish_draw_helper)(struct panvk_cmd_buffer *cmdbuf,
+    const unsigned n = util_dynarray_num_elements(&batch->draw_helper.entries,
+                                                  struct libpan_draw_batch_entry);
+ 
++   /* How many indirect draws one batch hands the scan and patch jobs: logged when it is a new
++    * record above 48 (the scan job ran 64 groups before this was raised). */
++   static unsigned most_logged = 48;
++   if (n > most_logged) {
++      most_logged = n;
++      mesa_logi("panvk: a batch with %u indirect draws for the draw helper (scan groups %u, patch "
++                "groups %u)", n, PANVK_DRAW_BATCH_SCAN_GROUPS, PANVK_DRAW_BATCH_PATCH_GROUPS);
++   }
++
+    if (hdr && n) {
+       const size_t size = n * sizeof(struct libpan_draw_batch_entry);
+       struct pan_ptr entries = panvk_cmd_alloc_dev_mem(cmdbuf, desc, size, 8);
