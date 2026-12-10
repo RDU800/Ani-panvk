@@ -1,0 +1,49 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..2c2a982 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3239,13 +3239,43 @@ INDEX_SCAN(uint32_t)
+  * of the buffer: PCSX2 (ARMSX2) draws from a 32 MB ring, and its small sprite draws allocated up
+  * to 4 MB of varyings each, 2.4 GB in flight, until the process was killed for memory. Returns
+  * false when the scan cannot be done; min > max when every index is a restart index. */
++/* The indices are read when the draw is recorded, and Vulkan lets an application write them
++ * after vkCmdDrawIndexed and before it submits: such an application gets a stale range, the
++ * vertex job shades too few vertices, and triangles that name the vertices past the range
++ * read stale positions (long thin streaks across the screen in Zandatsu, Metal Gear Rising).
++ * So only the PCSX2 based emulators, which this was made for, use it by default; every other
++ * application keeps the safe vertex range (and the GPU search for big shared buffers).
++ * PANVK_CPU_INDEX_RANGE=1 or 0 overrides that. */
++#include "util/log.h"
++#include "util/u_process.h"
++
++static bool
++cpu_index_range_allowed(void)
++{
++   static int allowed = -1;
++   if (allowed < 0) {
++      const char *e = getenv("PANVK_CPU_INDEX_RANGE");
++      if (e && e[0]) {
++         allowed = e[0] != '0';
++      } else {
++         const char *name = util_get_process_name();
++         allowed = name && (strstr(name, "armsx2") || strstr(name, "ARMSX2") ||
++                            strstr(name, "pcsx2") || strstr(name, "PCSX2") ||
++                            strstr(name, "aethersx2") || strstr(name, "nethersx2"));
++      }
++      mesa_logi("panvk: CPU index range search %s (process %s)", allowed ? "on" : "off",
++                util_get_process_name());
++   }
++   return allowed;
++}
++
+ static bool
+ cpu_index_range(struct panvk_cmd_buffer *cmdbuf, uint32_t first, uint32_t count,
+                 uint32_t *min_out, uint32_t *max_out)
+ {
+    const uint32_t isz = cmdbuf->state.gfx.ib.index_size;
+ 
+-   if (!cmdbuf->state.gfx.ib.cpu_readable ||
++   if (!cpu_index_range_allowed() || !cmdbuf->state.gfx.ib.cpu_readable ||
+        ((uint64_t)first + count) * isz > cmdbuf->state.gfx.ib.size)
+       return false;
+ 

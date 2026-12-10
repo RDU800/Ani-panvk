@@ -1,0 +1,96 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+index c224001..04ddfdb 100644
+--- a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
++++ b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+@@ -21,6 +21,7 @@
+ #include "vk_ycbcr_conversion.h"
+ 
+ #include "util/bitset.h"
++#include "util/log.h"
+ #include "pan_nir.h"
+ 
+ #if PAN_ARCH >= 9
+@@ -1396,32 +1397,60 @@ static void
+ choose_direct_set(struct lower_desc_ctx *ctx)
+ {
+    struct lower_desc_info *info = &ctx->desc_info;
++   const struct panvk_descriptor_set_layout *layout = NULL;
++   const char *why = NULL;
++   uint32_t set = 0, first_sampler = UINT32_MAX;
++
++   if (ctx->tex_sampler_sets == 0)
++      return; /* No textures or samplers: nothing to decide. */
++
++   if (ctx->direct_blocked) {
++      why = "a binding cannot be read in place (input attachment, immutable sampler or "
++            "multi-plane descriptor)";
++   } else if (!ctx->direct_has_sampler) {
++      why = "no sampler is used";
++   } else if ((ctx->tex_sampler_sets & (ctx->tex_sampler_sets - 1)) != 0) {
++      why = "textures and samplers come from several sets";
++   } else {
++      set = ffs(ctx->tex_sampler_sets) - 1;
++      layout = ctx->set_layouts[set];
++      if (!layout)
++         why = "the set has no layout";
++      else if (!(layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT))
++         why = "the set is not an update-after-bind set";
++      else if (layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT)
++         why = "the set is a push descriptor set";
++      else if (layout->desc_count == 0 || layout->desc_count > UINT16_MAX)
++         why = "the set has no slots or more than 65535";
++   }
+ 
+-   if (ctx->direct_blocked || !ctx->direct_has_sampler ||
+-       ctx->tex_sampler_sets == 0 ||
+-       (ctx->tex_sampler_sets & (ctx->tex_sampler_sets - 1)) != 0)
+-      return;
+-
+-   const uint32_t set = ffs(ctx->tex_sampler_sets) - 1;
+-   const struct panvk_descriptor_set_layout *layout = ctx->set_layouts[set];
+-   if (!layout ||
+-       !(layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT) ||
+-       (layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT) ||
+-       layout->desc_count == 0 || layout->desc_count > UINT16_MAX)
+-      return;
++   if (!why) {
++      /* The first sampler slot of the set; the Sampler table starts there. */
++      for (uint32_t b = 0; b < layout->binding_count; b++) {
++         const struct panvk_descriptor_set_binding_layout *bl = &layout->bindings[b];
++         if (!bl->desc_count)
++            continue;
++         if (bl->type == VK_DESCRIPTOR_TYPE_SAMPLER)
++            first_sampler = MIN2(first_sampler, bl->desc_idx);
++         else if (bl->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
++            first_sampler = MIN2(first_sampler, bl->desc_idx + bl->textures_per_desc);
++      }
++      if (first_sampler >= layout->desc_count)
++         why = "the set has no sampler slot";
++   }
+ 
+-   /* The first sampler slot of the set; the Sampler table starts there. */
+-   uint32_t first_sampler = UINT32_MAX;
+-   for (uint32_t b = 0; b < layout->binding_count; b++) {
+-      const struct panvk_descriptor_set_binding_layout *bl = &layout->bindings[b];
+-      if (!bl->desc_count)
+-         continue;
+-      if (bl->type == VK_DESCRIPTOR_TYPE_SAMPLER)
+-         first_sampler = MIN2(first_sampler, bl->desc_idx);
+-      else if (bl->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+-         first_sampler = MIN2(first_sampler, bl->desc_idx + bl->textures_per_desc);
++   /* The first decisions are logged, to see what shaders end up doing. */
++   static unsigned logged;
++   if (logged < 80) {
++      logged++;
++      if (why)
++         mesa_logi("panvk: direct set: no, %s (sets used 0x%x)", why, ctx->tex_sampler_sets);
++      else
++         mesa_logi("panvk: direct set: yes, set %u, %u slots, first sampler slot %u", set,
++                   layout->desc_count, first_sampler);
+    }
+-   if (first_sampler >= layout->desc_count)
++
++   if (why)
+       return;
+ 
+    ctx->direct_set = set;
