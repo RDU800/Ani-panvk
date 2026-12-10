@@ -1,0 +1,97 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..b204c52 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3156,6 +3156,20 @@ panvk_per_arch(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
+  * bounded optimisation to add on top of this; it is NOT what makes indexed draws work. */
+ #define PANVK_DIRECT_INDEXED_MAX_RANGE (64u * 1024)
+ 
++/* Does the bound vertex input have a per-vertex vertex buffer? (Statistics only.) */
++static bool
++has_per_vertex_vb(struct panvk_cmd_buffer *cmdbuf)
++{
++   const struct vk_vertex_input_state *vi = cmdbuf->vk.dynamic_graphics_state.vi;
++
++   u_foreach_bit(i, vi->bindings_valid) {
++      if (vi->bindings[i].input_rate == VK_VERTEX_INPUT_RATE_VERTEX &&
++          cmdbuf->vk.dynamic_graphics_state.vi_binding_strides[i])
++         return true;
++   }
++   return false;
++}
++
+ static uint32_t
+ direct_indexed_vertex_range(struct panvk_cmd_buffer *cmdbuf,
+                             uint32_t index_count, int32_t vertex_offset)
+@@ -3316,6 +3330,12 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+          .cpu_index_min = min_index,
+       };
+ 
++      PANVK_JM_STAT(IDX_CPU);
++      PANVK_JM_STAT_ADD(IDX_SHADED, range);
++      PANVK_JM_STAT_ADD(IDX_INDICES, indexCount);
++      if (!has_per_vertex_vb(cmdbuf))
++         PANVK_JM_STAT(IDX_NOVB);
++
+       /* The emulated geometry and tessellation stages index the vertex shader's output by
+        * index - min, and read min from memory as they do after the GPU scan. */
+       if (min_index) {
+@@ -3360,6 +3380,9 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+                .prim = panvk_get_client_prim(cmdbuf),
+             },
+          };
++         PANVK_JM_STAT(IDX_GPU);
++         if (!has_per_vertex_vb(cmdbuf))
++            PANVK_JM_STAT(IDX_NOVB);
+          panvk_cmd_draw_indirect(cmdbuf, &idraw);
+          return;
+       }
+@@ -3382,6 +3405,12 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+          padded_vertex_count(cmdbuf, vertex_range, instanceCount),
+    };
+ 
++   PANVK_JM_STAT(IDX_VB);
++   PANVK_JM_STAT_ADD(IDX_SHADED, vertex_range);
++   PANVK_JM_STAT_ADD(IDX_INDICES, indexCount);
++   if (!has_per_vertex_vb(cmdbuf))
++      PANVK_JM_STAT(IDX_NOVB);
++
+    panvk_cmd_draw(cmdbuf, &draw);
+ }
+ 
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 44534a1..d3a8c19 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -241,6 +241,13 @@ panvk_log_jm_stats(void)
+              v[PANVK_JM_STAT_US_DISPATCH] / 1000, v[PANVK_JM_STAT_N_DISPATCH],
+              v[PANVK_JM_STAT_US_END_CMD] / 1000, v[PANVK_JM_STAT_N_END_CMD]);
+ 
++   mesa_logi("panvk: indexed draws in 1 s: CPU read the indices %u, vertex buffer size %u, GPU "
++             "search %u, of all of them with no per-vertex vertex buffer %u; vertices shaded %u "
++             "for %u indices",
++             v[PANVK_JM_STAT_IDX_CPU], v[PANVK_JM_STAT_IDX_VB], v[PANVK_JM_STAT_IDX_GPU],
++             v[PANVK_JM_STAT_IDX_NOVB], v[PANVK_JM_STAT_IDX_SHADED],
++             v[PANVK_JM_STAT_IDX_INDICES]);
++
+    mesa_logi("panvk: indirect dispatches finished in 1 s: ran %u (largest %u invocations), did not "
+              "run %u (largest %u invocations)",
+              indirect_seen.done, indirect_seen.done_max, indirect_seen.not_run,
+diff --git a/src/panfrost/vulkan/panvk_jm_stats.h b/src/panfrost/vulkan/panvk_jm_stats.h
+index 2aec32f..34ef9b7 100644
+--- a/src/panfrost/vulkan/panvk_jm_stats.h
++++ b/src/panfrost/vulkan/panvk_jm_stats.h
+@@ -27,6 +27,13 @@ enum panvk_jm_stat {
+    PANVK_JM_STAT_REJECT_SET,       /* CPU copy refused: a set the copy reads has no host pointer */
+    PANVK_JM_STAT_TEX_TABLE_HIT,    /* a draw reused the texture table of an earlier draw */
+    PANVK_JM_STAT_TEX_TABLE_MISS,   /* a draw built a texture table that can be shared later */
++   /* How direct indexed draws got their vertex range (panvk_timed_CmdDrawIndexed). */
++   PANVK_JM_STAT_IDX_CPU,       /* the CPU read the indices */
++   PANVK_JM_STAT_IDX_VB,        /* the size of the bound vertex buffers */
++   PANVK_JM_STAT_IDX_GPU,       /* the GPU searched the indices (a big range) */
++   PANVK_JM_STAT_IDX_NOVB,      /* of all of them, draws with no per-vertex vertex buffer */
++   PANVK_JM_STAT_IDX_SHADED,    /* vertices the vertex jobs of the CPU and vertex buffer ones shade */
++   PANVK_JM_STAT_IDX_INDICES,   /* indices those draws have */
+    /* CPU time spent inside the driver's entry points, in microseconds, and the call counts. */
+    PANVK_JM_STAT_US_SUBMIT,
+    PANVK_JM_STAT_US_SUBMIT_WAIT, /* of it, waiting for an earlier run of the same command buffer */

@@ -1,0 +1,338 @@
+diff --git a/src/panfrost/vulkan/panvk_shader.h b/src/panfrost/vulkan/panvk_shader.h
+index 691ba25..7a61d95 100644
+--- a/src/panfrost/vulkan/panvk_shader.h
++++ b/src/panfrost/vulkan/panvk_shader.h
+@@ -392,7 +392,8 @@ struct panvk_shader_desc_info {
+     * choose_direct_set in panvk_vX_nir_lower_descriptors.c), plus one so zero means none: the
+     * Texture table is the set's memory, the Sampler table starts at the set's first sampler
+     * slot, and nothing is copied for them. The counts are the table sizes for the shader. */
+-   uint32_t direct_set_plus1;
++   uint32_t direct_set_plus1;         /* the set the Texture table is */
++   uint32_t direct_sampler_set_plus1; /* the set the Sampler table is read from, at the base */
+    uint32_t direct_sampler_base;
+    uint32_t direct_tex_count;
+    uint32_t direct_sampler_count;
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index 022a00d..0e9d74b 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -357,19 +357,20 @@ panvk_per_arch(cmd_prepare_shader_desc_tables)(
+       }
+    }
+ 
++   /* The textures, and the samplers, are read from their set itself (see choose_direct_set). */
+    if (desc_info->direct_set_plus1) {
+-      /* The textures and samplers are read from the set itself (see choose_direct_set). */
+       const struct panvk_descriptor_set *dset =
+          desc_state->sets[desc_info->direct_set_plus1 - 1];
+-      if (dset) {
+-         shader_desc_state->tables[PANVK_BIFROST_DESC_TABLE_TEXTURE] = dset->descs.dev;
+-         shader_desc_state->tables[PANVK_BIFROST_DESC_TABLE_SAMPLER] =
+-            dset->descs.dev +
+-            (uint64_t)desc_info->direct_sampler_base * PANVK_DESCRIPTOR_SIZE;
+-      } else {
+-         shader_desc_state->tables[PANVK_BIFROST_DESC_TABLE_TEXTURE] = 0;
+-         shader_desc_state->tables[PANVK_BIFROST_DESC_TABLE_SAMPLER] = 0;
+-      }
++      shader_desc_state->tables[PANVK_BIFROST_DESC_TABLE_TEXTURE] =
++         dset ? dset->descs.dev : 0;
++   }
++   if (desc_info->direct_sampler_set_plus1) {
++      const struct panvk_descriptor_set *dset =
++         desc_state->sets[desc_info->direct_sampler_set_plus1 - 1];
++      shader_desc_state->tables[PANVK_BIFROST_DESC_TABLE_SAMPLER] =
++         dset ? dset->descs.dev +
++                   (uint64_t)desc_info->direct_sampler_base * PANVK_DESCRIPTOR_SIZE
++              : 0;
+    }
+ 
+    uint32_t tex_count =
+@@ -377,7 +378,8 @@ panvk_per_arch(cmd_prepare_shader_desc_tables)(
+    uint32_t sampler_count =
+       desc_info->others.count[PANVK_BIFROST_DESC_TABLE_SAMPLER];
+ 
+-   if (tex_count && !sampler_count) {
++   if ((tex_count || desc_info->direct_tex_count) &&
++       !(sampler_count || desc_info->direct_sampler_count)) {
+       struct pan_ptr sampler = panvk_cmd_alloc_desc(cmdbuf, SAMPLER);
+       if (!sampler.gpu)
+          return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+diff --git a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+index 9b99532..a7b2a2a 100644
+--- a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
++++ b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+@@ -42,6 +42,7 @@ struct lower_desc_info {
+    uint32_t used_set_mask;
+ #if PAN_ARCH < 9
+    uint32_t direct_set_plus1;
++   uint32_t direct_sampler_set_plus1;
+    uint32_t direct_sampler_base;
+    uint32_t direct_tex_count;
+    uint32_t direct_sampler_count;
+@@ -65,7 +66,9 @@ struct lower_desc_ctx {
+    bool null_descriptor_support;
+    /* Bifrost: the set whose textures and samplers are read in place (-1 for none), and what
+     * was seen while collecting the accesses to decide it. */
+-   int direct_set;
++   int direct_set;         /* the set the Texture table is read from in place, or -1 */
++   int direct_sampler_set; /* the set the Sampler table is read from in place, or -1 */
++   bool direct_sampler_blocked;
+    uint32_t tex_sampler_sets;
+    uint32_t tex_sets;     /* The sets the textures come from. */
+    uint32_t sampler_sets; /* The sets the samplers come from. */
+@@ -167,12 +170,13 @@ shader_desc_idx(uint32_t set, uint32_t binding,
+ 
+ #if PAN_ARCH < 9
+    /* The textures and samplers of the direct set are indexed by their slot in the set. */
+-   if (ctx->direct_set == (int)set) {
++   if (ctx->direct_set == (int)set || ctx->direct_sampler_set == (int)set) {
+       const enum panvk_bifrost_desc_table_type direct_table = desc_type_to_table_type(
+          bind_layout, subdesc.type == VK_DESCRIPTOR_TYPE_SAMPLER);
+-      if (direct_table == PANVK_BIFROST_DESC_TABLE_TEXTURE)
++      if (direct_table == PANVK_BIFROST_DESC_TABLE_TEXTURE && ctx->direct_set == (int)set)
+          return bind_layout->desc_idx + subdesc_idx;
+-      if (direct_table == PANVK_BIFROST_DESC_TABLE_SAMPLER)
++      if (direct_table == PANVK_BIFROST_DESC_TABLE_SAMPLER &&
++          ctx->direct_sampler_set == (int)set)
+          return bind_layout->desc_idx + subdesc_idx - ctx->desc_info.direct_sampler_base;
+    }
+ #endif
+@@ -925,8 +929,8 @@ lower_tex(nir_builder *b, nir_tex_instr *tex, const struct lower_desc_ctx *ctx)
+          get_sampler_subdesc_info(bind_layout->type, plane);
+       uint32_t desc_stride = get_desc_array_stride(bind_layout, subdesc.type);
+ #if PAN_ARCH < 9
+-      /* In the direct set an array element is its slots in the set. */
+-      if (ctx->direct_set == (int)set)
++      /* In a direct set an array element is its slots in the set. */
++      if (ctx->direct_sampler_set == (int)set)
+          desc_stride = panvk_get_desc_stride(bind_layout);
+ #endif
+       uint32_t sampler_index = shader_desc_idx(set, binding, subdesc, ctx) +
+@@ -1293,11 +1297,14 @@ record_binding(struct lower_desc_ctx *ctx, unsigned set, unsigned binding,
+             ctx->sampler_sets |= BITFIELD_BIT(set);
+             ctx->direct_has_sampler = true;
+          }
+-         if (binding_layout->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ||
+-             binding_layout->immutable_samplers ||
+-             binding_layout->textures_per_desc > 1 ||
+-             binding_layout->samplers_per_desc > 1)
++         if (tbl == PANVK_BIFROST_DESC_TABLE_TEXTURE &&
++             (binding_layout->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ||
++              binding_layout->immutable_samplers ||
++              binding_layout->textures_per_desc > 1))
+             ctx->direct_blocked = true;
++         if (tbl == PANVK_BIFROST_DESC_TABLE_SAMPLER &&
++             (binding_layout->immutable_samplers || binding_layout->samplers_per_desc > 1))
++            ctx->direct_sampler_blocked = true;
+       }
+    }
+ #endif
+@@ -1431,39 +1438,71 @@ log_set_layout_once(uint32_t set, const struct panvk_descriptor_set_layout *layo
+    mesa_logi("%s", buf);
+ }
+ 
++/* Can the textures, or the samplers, all come from one update-after-bind set? Returns the set
++ * or -1, and says why not in *why. */
++static int
++direct_table_set(const struct lower_desc_ctx *ctx, uint32_t sets, bool blocked,
++                 const char **why)
++{
++   if (sets == 0) {
++      *why = "none used";
++      return -1;
++   }
++   if (blocked) {
++      *why = "a binding cannot be read in place (input attachment, immutable sampler or "
++             "multi-plane descriptor)";
++      return -1;
++   }
++   if (sets & (sets - 1)) {
++      *why = "they come from several sets";
++      return -1;
++   }
++
++   const uint32_t set = ffs(sets) - 1;
++   const struct panvk_descriptor_set_layout *layout = ctx->set_layouts[set];
++   if (!layout) {
++      *why = "the set has no layout";
++      return -1;
++   }
++   if (!(layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT)) {
++      *why = "the set is not an update-after-bind set";
++      return -1;
++   }
++   if (layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT) {
++      *why = "the set is a push descriptor set";
++      return -1;
++   }
++   if (layout->desc_count == 0 || layout->desc_count > UINT16_MAX) {
++      *why = "the set has no slots or more than 65535";
++      return -1;
++   }
++   return set;
++}
++
++/* The Texture table, and the Sampler table, of a shader whose textures (or samplers) all come
++ * from one update-after-bind set, such as a bindless array of thousands of textures, are read
++ * from that set in place: the Texture table is the set's memory (a slot is 32 bytes, the size of
++ * a texture descriptor), and the Sampler table is the set's memory from its first sampler slot,
++ * so a draw copies nothing for them. They used to be copied entry by entry on every draw where
++ * the set changed. The two tables are chosen apart: the textures may be one set and the
++ * samplers another (Zandatsu: 8192 sampled images in one set, 256 samplers in the next). */
+ static void
+ choose_direct_set(struct lower_desc_ctx *ctx)
+ {
+    struct lower_desc_info *info = &ctx->desc_info;
+-   const struct panvk_descriptor_set_layout *layout = NULL;
+-   const char *why = NULL;
+-   uint32_t set = 0, first_sampler = UINT32_MAX;
++   const char *tex_why = NULL, *sampler_why = NULL;
+ 
+    if (ctx->tex_sampler_sets == 0)
+       return; /* No textures or samplers: nothing to decide. */
+ 
+-   if (ctx->direct_blocked) {
+-      why = "a binding cannot be read in place (input attachment, immutable sampler or "
+-            "multi-plane descriptor)";
+-   } else if (!ctx->direct_has_sampler) {
+-      why = "no sampler is used";
+-   } else if ((ctx->tex_sampler_sets & (ctx->tex_sampler_sets - 1)) != 0) {
+-      why = "textures and samplers come from several sets";
+-   } else {
+-      set = ffs(ctx->tex_sampler_sets) - 1;
+-      layout = ctx->set_layouts[set];
+-      if (!layout)
+-         why = "the set has no layout";
+-      else if (!(layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT))
+-         why = "the set is not an update-after-bind set";
+-      else if (layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT)
+-         why = "the set is a push descriptor set";
+-      else if (layout->desc_count == 0 || layout->desc_count > UINT16_MAX)
+-         why = "the set has no slots or more than 65535";
+-   }
+-
+-   if (!why) {
+-      /* The first sampler slot of the set; the Sampler table starts there. */
++   const int tex_set = direct_table_set(ctx, ctx->tex_sets, ctx->direct_blocked, &tex_why);
++   int sampler_set =
++      direct_table_set(ctx, ctx->sampler_sets, ctx->direct_sampler_blocked, &sampler_why);
++
++   /* The first sampler slot of the set; the Sampler table starts there. */
++   uint32_t first_sampler = UINT32_MAX;
++   if (sampler_set >= 0) {
++      const struct panvk_descriptor_set_layout *layout = ctx->set_layouts[sampler_set];
+       for (uint32_t b = 0; b < layout->binding_count; b++) {
+          const struct panvk_descriptor_set_binding_layout *bl = &layout->bindings[b];
+          if (!bl->desc_count)
+@@ -1473,8 +1512,10 @@ choose_direct_set(struct lower_desc_ctx *ctx)
+          else if (bl->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+             first_sampler = MIN2(first_sampler, bl->desc_idx + bl->textures_per_desc);
+       }
+-      if (first_sampler >= layout->desc_count)
+-         why = "the set has no sampler slot";
++      if (first_sampler >= layout->desc_count) {
++         sampler_why = "the set has no sampler slot";
++         sampler_set = -1;
++      }
+    }
+ 
+    /* The first decisions are logged, to see what shaders end up doing. */
+@@ -1483,26 +1524,27 @@ choose_direct_set(struct lower_desc_ctx *ctx)
+       logged++;
+       u_foreach_bit(s, ctx->tex_sampler_sets)
+          log_set_layout_once(s, ctx->set_layouts[s]);
+-      if (why)
+-         mesa_logi("panvk: direct set: no, %s (sets used 0x%x: textures from 0x%x, samplers from 0x%x)",
+-                   why, ctx->tex_sampler_sets, ctx->tex_sets, ctx->sampler_sets);
+-      else
+-         mesa_logi("panvk: direct set: yes, set %u, %u slots, first sampler slot %u", set,
+-                   layout->desc_count, first_sampler);
++      mesa_logi("panvk: direct tables: textures %s%s (from 0x%x), samplers %s%s (from 0x%x)",
++                tex_set >= 0 ? "direct, set " : "copied: ", tex_set >= 0 ? "" : tex_why,
++                ctx->tex_sets, sampler_set >= 0 ? "direct, set " : "copied: ",
++                sampler_set >= 0 ? "" : sampler_why, ctx->sampler_sets);
+    }
+ 
+-   if (why)
+-      return;
+-
+-   ctx->direct_set = set;
+-   info->direct_set_plus1 = set + 1;
+-   info->direct_sampler_base = first_sampler;
+-   info->direct_tex_count = layout->desc_count;
+-   info->direct_sampler_count = layout->desc_count - first_sampler;
+-
+-   /* Nothing is copied for these tables. */
+-   info->others[PANVK_BIFROST_DESC_TABLE_TEXTURE].count = 0;
+-   info->others[PANVK_BIFROST_DESC_TABLE_SAMPLER].count = 0;
++   if (tex_set >= 0) {
++      const struct panvk_descriptor_set_layout *layout = ctx->set_layouts[tex_set];
++      ctx->direct_set = tex_set;
++      info->direct_set_plus1 = tex_set + 1;
++      info->direct_tex_count = layout->desc_count;
++      info->others[PANVK_BIFROST_DESC_TABLE_TEXTURE].count = 0; /* nothing is copied */
++   }
++   if (sampler_set >= 0) {
++      const struct panvk_descriptor_set_layout *layout = ctx->set_layouts[sampler_set];
++      ctx->direct_sampler_set = sampler_set;
++      info->direct_sampler_set_plus1 = sampler_set + 1;
++      info->direct_sampler_base = first_sampler;
++      info->direct_sampler_count = layout->desc_count - first_sampler;
++      info->others[PANVK_BIFROST_DESC_TABLE_SAMPLER].count = 0;
++   }
+ }
+ #endif
+ 
+@@ -1574,12 +1616,13 @@ create_copy_table(nir_shader *nir, struct lower_desc_ctx *ctx)
+       };
+ 
+ #if PAN_ARCH < 9
+-      if (ctx->direct_set == (int)src.set) {
++      if (ctx->direct_set == (int)src.set || ctx->direct_sampler_set == (int)src.set) {
+          const struct panvk_descriptor_set_binding_layout *bl =
+             &ctx->set_layouts[src.set]->bindings[src.binding];
+          const uint32_t tbl = desc_type_to_table_type(bl, src.sampler_subdesc);
+-         if (tbl == PANVK_BIFROST_DESC_TABLE_TEXTURE ||
+-             tbl == PANVK_BIFROST_DESC_TABLE_SAMPLER)
++         if ((tbl == PANVK_BIFROST_DESC_TABLE_TEXTURE && ctx->direct_set == (int)src.set) ||
++             (tbl == PANVK_BIFROST_DESC_TABLE_SAMPLER &&
++              ctx->direct_sampler_set == (int)src.set))
+             continue;
+       }
+ #endif
+@@ -1707,6 +1750,7 @@ upload_shader_desc_info(struct panvk_device *dev,
+ #if PAN_ARCH < 9
+    unsigned copy_count = 0;
+    desc_info->direct_set_plus1 = lower_info->direct_set_plus1;
++   desc_info->direct_sampler_set_plus1 = lower_info->direct_sampler_set_plus1;
+    desc_info->direct_sampler_base = lower_info->direct_sampler_base;
+    desc_info->direct_tex_count = lower_info->direct_tex_count;
+    desc_info->direct_sampler_count = lower_info->direct_sampler_count;
+@@ -1765,6 +1809,7 @@ panvk_per_arch(nir_lower_descriptors)(
+          rs->images != VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED_EXT,
+       .null_descriptor_support = dev->vk.enabled_features.nullDescriptor,
+       .direct_set = -1,
++      .direct_sampler_set = -1,
+    };
+    bool progress = false;
+ 
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index 1ba7eea..fb4c78b 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -3110,6 +3110,7 @@ shader_desc_info_deserialize(struct panvk_device *dev,
+                       shader->desc_info.dyn_ssbos.count);
+ 
+    shader->desc_info.direct_set_plus1 = blob_read_uint32(blob);
++   shader->desc_info.direct_sampler_set_plus1 = blob_read_uint32(blob);
+    shader->desc_info.direct_sampler_base = blob_read_uint32(blob);
+    shader->desc_info.direct_tex_count = blob_read_uint32(blob);
+    shader->desc_info.direct_sampler_count = blob_read_uint32(blob);
+@@ -3328,6 +3329,7 @@ shader_desc_info_serialize(struct blob *blob,
+                        shader->desc_info.dyn_ssbos.count);
+ 
+    blob_write_uint32(blob, shader->desc_info.direct_set_plus1);
++   blob_write_uint32(blob, shader->desc_info.direct_sampler_set_plus1);
+    blob_write_uint32(blob, shader->desc_info.direct_sampler_base);
+    blob_write_uint32(blob, shader->desc_info.direct_tex_count);
+    blob_write_uint32(blob, shader->desc_info.direct_sampler_count);
