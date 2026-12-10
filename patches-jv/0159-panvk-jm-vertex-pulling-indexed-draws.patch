@@ -1,0 +1,83 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..1e3a196 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -42,6 +42,8 @@
+ #include "pan_props.h"
+ #include "pan_shader.h"
+ 
++#include "util/log.h"
++
+ #include "vk_format.h"
+ #include "vk_meta.h"
+ #include "vk_pipeline_layout.h"
+@@ -977,7 +979,10 @@ panvk_draw_prepare_vs_attribs(struct panvk_cmd_buffer *cmdbuf,
+          cmdbuf, desc,
+          num_vs_attribs * sizeof(struct libpan_draw_helper_attrib_info), 8);
+ 
+-      if (!bufs_infos_storage.gpu ||
++      /* With no vertex buffer bound (vertex pulling) a storage is zero bytes, and a zero-sized
++       * allocation is NULL: that is not out of memory. It used to return here, before the
++       * attribute tables below were set, and the draw kept the tables of the draw before it. */
++      if ((num_vbs && !bufs_infos_storage.gpu) ||
+           (num_vs_attribs && !attribs_infos_storage.gpu))
+          return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ 
+@@ -1046,7 +1051,9 @@ static void
+ panvk_draw_prepare_attributes(struct panvk_cmd_buffer *cmdbuf,
+                               struct panvk_draw_data *draw)
+ {
+-   panvk_draw_prepare_vs_attribs(cmdbuf, draw);
++   VkResult result = panvk_draw_prepare_vs_attribs(cmdbuf, draw);
++   if (result != VK_SUCCESS)
++      vk_command_buffer_set_error(&cmdbuf->vk, result);
+    draw->vs.attributes = cmdbuf->state.gfx.vs.attribs;
+    draw->vs.attribute_bufs = cmdbuf->state.gfx.vs.attrib_bufs;
+    draw->indirect_info.attribs = cmdbuf->state.gfx.vs.indirect_attribs_infos;
+@@ -3187,11 +3194,21 @@ direct_indexed_vertex_range(struct panvk_cmd_buffer *cmdbuf,
+    }
+ 
+    /* No per-vertex attribute bound: nothing constrains the indices, and the only per-vertex input
+-    * left is gl_VertexIndex. index_count is the best available guess and is exact whenever the
+-    * indices are a permutation of [0, index_count), which is the shape this case takes in
+-    * practice (fullscreen passes and generated geometry). */
+-   if (!bounded)
+-      return index_count;
++    * left is gl_VertexIndex, which a vertex shader that pulls its vertices from a storage buffer
++    * or a texel buffer (Xbox 360 and DXVK style) uses to address a big shared buffer: the indices
++    * of one draw are then anywhere in it. Taking index_count as the range shades too few
++    * vertices, and a triangle that names one of the others reads stale positions, long thin
++    * streaks across the screen (Zandatsu). So the range is not known here: UINT32_MAX sends the
++    * draw to the GPU index search. */
++   if (!bounded) {
++      static unsigned logged;
++      if (logged < 16) {
++         logged++;
++         mesa_logi("panvk: indexed draw with no per-vertex vertex buffer (%u indices): "
++                   "GPU index search", index_count);
++      }
++      return UINT32_MAX;
++   }
+ 
+    /* An index buffer can always name at least the vertices the draw asks for. */
+    return MAX2(range, index_count);
+@@ -3330,7 +3347,7 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+       return;
+    }
+ 
+-   const uint32_t vertex_range =
++   uint32_t vertex_range =
+       direct_indexed_vertex_range(cmdbuf, indexCount, vertexOffset);
+ 
+    /* That bound is every vertex the bound buffers can address, which is a disaster for a draw
+@@ -3365,6 +3382,10 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+       }
+    }
+ 
++   /* The GPU search above could not be set up: shade what the draw asks for, as before. */
++   if (vertex_range == UINT32_MAX)
++      vertex_range = indexCount;
++
+    struct panvk_draw_data draw = {
+       .info = {
+          .index = panvk_draw_info_index(cmdbuf, firstIndex),
