@@ -1,0 +1,33 @@
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -448,6 +448,15 @@
+    uint64_t freq;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    if (freq) {
++      /* On this MediaTek SoC (Helio G81 Ultra, Redmi 14C) CNTFRQ_EL0 reads 13 MHz, and the
++       * timestampPeriod that came out, 76.9 ns, is twice what soulexit's panvk reports on the same
++       * phone (38.5 ns, 26 MHz). The game's GPU time per frame agrees with 26 MHz: in the steady
++       * menu it read 19.5 ms a frame while the driver's own busy figure was 34% of 33 ms (11 ms),
++       * and a time measured with GPU timestamps cannot exceed the time the GPU was busy; halved,
++       * 9.8 ms fits. */
++      if (freq == 13000000)
++         freq = 26000000;
++
+       props->gpu_can_query_timestamp = true;
+       props->timestamp_device_coherent = true;
+       props->timestamp_frequency = freq;
+@@ -2953,8 +2962,12 @@
+ kbase_kmod_query_timestamp(const struct pan_kmod_dev *dev)
+ {
+ #if defined(__aarch64__)
+-   uint64_t v;
++   uint64_t v, freq;
+    __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(v) : : "memory");
++   /* In the GPU's timestamp units: twice the 13 MHz counter (see kbase_kmod_dev_create). */
++   __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
++   if (freq == 13000000)
++      v *= 2;
+    return v;
+ #else
+    return 0;

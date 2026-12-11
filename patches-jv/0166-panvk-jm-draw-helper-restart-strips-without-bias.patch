@@ -1,0 +1,32 @@
+diff --git a/src/panfrost/libpan/draw_helper.cl b/src/panfrost/libpan/draw_helper.cl
+--- a/src/panfrost/libpan/draw_helper.cl
++++ b/src/panfrost/libpan/draw_helper.cl
+@@ -749,7 +749,13 @@
+ 
+       if (e->index_size) {
+          global VkDrawIndexedIndirectCommand *cmd = (global VkDrawIndexedIndirectCommand *)e->cmd;
+-         const uint32_t lo = e->index_min, hi = e->index_max;
++         const uint32_t found_lo = e->index_min, hi = e->index_max;
++         /* EXPERIMENT: a draw with primitive restart (the strips of the boss in Zandatsu) shades
++          * from vertex 0 when its lowest index is small, so its indices need no bias
++          * (base_vertex_offset comes out zero): if the streaks come from the restart index being
++          * compared after the bias, they go. It shades up to 8192 more vertices per draw. */
++         const uint32_t lo =
++            (e->primitive_restart && found_lo <= hi && found_lo <= 8192) ? 0 : found_lo;
+ 
+          draw.index.size = e->index_size;
+          draw.index.offset = cmd->firstIndex;
+@@ -759,11 +765,11 @@
+          draw.instance.base = cmd->firstInstance;
+          draw.instance.count = cmd->instanceCount;
+          /* No index but restarts: nothing to draw. */
+-         draw.vertex_range = cmd->indexCount && lo <= hi ? hi - lo + 1 : 0;
++         draw.vertex_range = cmd->indexCount && found_lo <= hi ? hi - lo + 1 : 0;
+          draw.indices = (global uint8_t *)e->index_buffer_ptr;
+ 
+          if (e->index_min_out)
+-            *(global uint32_t *)e->index_min_out = lo;
++            *(global uint32_t *)e->index_min_out = found_lo;
+          e->index_min = UINT32_MAX;
+          e->index_max = 0;
+       } else {
