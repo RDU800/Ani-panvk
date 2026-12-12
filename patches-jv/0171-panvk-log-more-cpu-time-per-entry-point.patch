@@ -1,0 +1,201 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 60ace83..8fd85f3 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -527,6 +527,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+                                     const VkDependencyInfo *pDependencyInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_BARRIER, N_BARRIER);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    /* Caches are flushed/invalidated at batch boundaries for now, nothing to do
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..5a15716 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3460,6 +3460,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+                                   const VkRenderingInfo *pRenderingInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_BEGIN_RP, N_BEGIN_RP);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_cmd_graphics_state *state = &cmdbuf->state.gfx;
+    bool resuming = pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT;
+@@ -3489,6 +3490,7 @@ panvk_per_arch(CmdEndRendering2KHR)(
+    VkCommandBuffer commandBuffer,
+    UNUSED const VkRenderingEndInfoKHR *pRenderingEndInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_END_RP, N_END_RP);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (!(cmdbuf->state.gfx.render.flags & VK_RENDERING_SUSPENDING_BIT)) {
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 44534a1..2fb8585 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -233,6 +233,18 @@ panvk_log_jm_stats(void)
+              v[PANVK_JM_STAT_GS_JOB], v[PANVK_JM_STAT_TESS_DRAW], v[PANVK_JM_STAT_XFB_DRAW],
+              v[PANVK_JM_STAT_INDIRECT_DISPATCH]);
+ 
++   mesa_logi("panvk: more cpu time inside the driver in 1 s: bind descriptor sets %u ms in %u calls, "
++             "push descriptor set %u ms in %u, push constants %u ms in %u, begin rendering %u ms in "
++             "%u, end rendering %u ms in %u, pipeline barrier %u ms in %u, image copy/blit/resolve/"
++             "clear %u ms in %u",
++             v[PANVK_JM_STAT_US_BIND_SETS] / 1000, v[PANVK_JM_STAT_N_BIND_SETS],
++             v[PANVK_JM_STAT_US_PUSH_SET] / 1000, v[PANVK_JM_STAT_N_PUSH_SET],
++             v[PANVK_JM_STAT_US_PUSH_CONST] / 1000, v[PANVK_JM_STAT_N_PUSH_CONST],
++             v[PANVK_JM_STAT_US_BEGIN_RP] / 1000, v[PANVK_JM_STAT_N_BEGIN_RP],
++             v[PANVK_JM_STAT_US_END_RP] / 1000, v[PANVK_JM_STAT_N_END_RP],
++             v[PANVK_JM_STAT_US_BARRIER] / 1000, v[PANVK_JM_STAT_N_BARRIER],
++             v[PANVK_JM_STAT_US_META] / 1000, v[PANVK_JM_STAT_N_META]);
++
+    mesa_logi("panvk: cpu time inside the driver in 1 s: queue submit %u ms (waiting for an earlier "
+              "run of a command buffer %u ms), draw %u ms in %u calls, dispatch %u ms in %u calls, "
+              "end command buffer %u ms in %u calls",
+diff --git a/src/panfrost/vulkan/panvk_jm_stats.h b/src/panfrost/vulkan/panvk_jm_stats.h
+index 2aec32f..552401d 100644
+--- a/src/panfrost/vulkan/panvk_jm_stats.h
++++ b/src/panfrost/vulkan/panvk_jm_stats.h
+@@ -36,6 +36,21 @@ enum panvk_jm_stat {
+    PANVK_JM_STAT_N_DISPATCH,
+    PANVK_JM_STAT_US_END_CMD,
+    PANVK_JM_STAT_N_END_CMD,
++   /* The same for more entry points (PANVK_JM_SCOPE_TIMER at the top of the function). */
++   PANVK_JM_STAT_US_BIND_SETS,   /* vkCmdBindDescriptorSets */
++   PANVK_JM_STAT_N_BIND_SETS,
++   PANVK_JM_STAT_US_PUSH_SET,    /* vkCmdPushDescriptorSet and the template one */
++   PANVK_JM_STAT_N_PUSH_SET,
++   PANVK_JM_STAT_US_PUSH_CONST,  /* vkCmdPushConstants */
++   PANVK_JM_STAT_N_PUSH_CONST,
++   PANVK_JM_STAT_US_BEGIN_RP,    /* vkCmdBeginRendering */
++   PANVK_JM_STAT_N_BEGIN_RP,
++   PANVK_JM_STAT_US_END_RP,      /* vkCmdEndRendering */
++   PANVK_JM_STAT_N_END_RP,
++   PANVK_JM_STAT_US_BARRIER,     /* vkCmdPipelineBarrier2 */
++   PANVK_JM_STAT_N_BARRIER,
++   PANVK_JM_STAT_US_META,        /* image copies, blits, resolves and attachment clears */
++   PANVK_JM_STAT_N_META,
+    PANVK_JM_STAT_COUNT,
+ };
+ 
+@@ -50,4 +65,27 @@ extern uint32_t panvk_per_arch(jm_stats)[PANVK_JM_STAT_COUNT];
+ #define PANVK_JM_TIME_END(what)                                                                    \
+    PANVK_JM_STAT_ADD(what, (uint32_t)((os_time_get_nano() - panvk_jm_t0) / 1000))
+ 
++
++/* Time the whole function it is put at the top of, whatever way it returns. */
++#if PAN_ARCH < 10
++struct panvk_jm_scope_timer {
++   int64_t t0;
++   uint32_t *us;
++};
++
++static inline void
++panvk_jm_scope_timer_end(struct panvk_jm_scope_timer *t)
++{
++   __atomic_add_fetch(t->us, (uint32_t)((os_time_get_nano() - t->t0) / 1000), __ATOMIC_RELAXED);
++}
++
++#define PANVK_JM_SCOPE_TIMER(us_what, n_what)                                                      \
++   struct panvk_jm_scope_timer panvk_jm_scope                                                      \
++      __attribute__((cleanup(panvk_jm_scope_timer_end))) = {                                       \
++      os_time_get_nano(), &panvk_per_arch(jm_stats)[PANVK_JM_STAT_##us_what]};                     \
++   PANVK_JM_STAT(n_what)
++#else
++#define PANVK_JM_SCOPE_TIMER(us_what, n_what)
++#endif
++
+ #endif
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index 4002991..acf2bff 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -453,6 +453,7 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
+    VkCommandBuffer commandBuffer,
+    const VkBindDescriptorSetsInfoKHR *pBindDescriptorSetsInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_BIND_SETS, N_BIND_SETS);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    /* TODO: Invalidate only if the shader tables are disturbed */
+@@ -569,6 +570,7 @@ panvk_per_arch(CmdPushDescriptorSet2KHR)(
+    VkCommandBuffer commandBuffer,
+    const VkPushDescriptorSetInfoKHR *pPushDescriptorSetInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_PUSH_SET, N_PUSH_SET);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (pPushDescriptorSetInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
+@@ -591,6 +593,7 @@ panvk_per_arch(CmdPushDescriptorSetWithTemplate2KHR)(
+    VkCommandBuffer commandBuffer, const VkPushDescriptorSetWithTemplateInfoKHR
+                                      *pPushDescriptorSetWithTemplateInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_PUSH_SET, N_PUSH_SET);
+    VK_FROM_HANDLE(vk_descriptor_update_template, template,
+                   pPushDescriptorSetWithTemplateInfo->descriptorUpdateTemplate);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_meta.c b/src/panfrost/vulkan/panvk_vX_cmd_meta.c
+index f1985d3..11470d0 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_meta.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_meta.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "kmod/kbase_kmod.h"
++#include "panvk_jm_stats.h"
+ #include "panvk_bc_emu.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_meta.h"
+@@ -279,6 +280,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdBlitImage2)(VkCommandBuffer commandBuffer,
+                               const VkBlitImageInfo2 *pBlitImageInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_META, N_META);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_graphics_save_ctx save = {0};
+@@ -292,6 +294,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdResolveImage2)(VkCommandBuffer commandBuffer,
+                                  const VkResolveImageInfo2 *pResolveImageInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_META, N_META);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_graphics_save_ctx save = {0};
+@@ -308,6 +311,7 @@ panvk_per_arch(CmdClearAttachments)(VkCommandBuffer commandBuffer,
+                                     uint32_t rectCount,
+                                     const VkClearRect *pRects)
+ {
++   PANVK_JM_SCOPE_TIMER(US_META, N_META);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_graphics_save_ctx save = {0};
+@@ -945,6 +949,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
+                               const VkCopyImageInfo2 *pCopyImageInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_META, N_META);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    VK_FROM_HANDLE(panvk_image, src_img, pCopyImageInfo->srcImage);
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+index 78853c7..4d09214 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "panvk_jm_stats.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+ #include "panvk_entrypoints.h"
+@@ -112,6 +113,7 @@ panvk_per_arch(CmdPushConstants2KHR)(
+    VkCommandBuffer commandBuffer,
+    const VkPushConstantsInfoKHR *pPushConstantsInfo)
+ {
++   PANVK_JM_SCOPE_TIMER(US_PUSH_CONST, N_PUSH_CONST);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (pPushConstantsInfo->stageFlags & VK_SHADER_STAGE_VERTEX_BIT)
