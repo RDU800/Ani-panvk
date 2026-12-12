@@ -16,3 +16,4 @@ index 85ebe96..e6b70e3 100644
        .shaderInt8 = true,
        /* In theory, update-after-bind is supported on bifrost, but the
         * descriptor limits would be too low for the descriptorIndexing feature.
+ 
