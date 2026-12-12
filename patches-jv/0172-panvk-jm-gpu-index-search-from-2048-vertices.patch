@@ -1,0 +1,18 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..f722f40 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3340,7 +3340,12 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+     * PANVK_DIRECT_INDEXED_MAX_RANGE, and when the draw plainly uses far less, the GPU finds the
+     * real [min, max] index first, through the same scan and helper an indexed indirect draw uses
+     * (which is what upstream does for every indexed draw), from a command written here. */
+-   if (vertex_range > PANVK_DIRECT_INDEXED_MAX_RANGE && vertex_range / 4 > indexCount) {
++   /* The cutoff is 2048 vertices, not PANVK_DIRECT_INDEXED_MAX_RANGE: at 64K a draw of about 170
++    * indices still shaded 38000 vertices and wrote their varyings (hakuX, Ninja Gaiden Black: 1.7
++    * million vertices shaded a second for 7500 indices, in a run that wrote 540 MiB of varyings a
++    * second and was killed for memory). The GPU search is batched, one helper job per batch, so it
++    * costs much less than shading a few thousand extra vertices. */
++   if (vertex_range > 2048u && vertex_range / 4 > indexCount) {
+       struct pan_ptr c =
+          panvk_cmd_alloc_dev_mem(cmdbuf, desc, sizeof(VkDrawIndexedIndirectCommand), 4);
+       if (c.gpu) {
