@@ -11,7 +11,7 @@ index 85ebe96..2230235 100644
        .KHR_bind_memory2 = true,
        .KHR_buffer_device_address = true,
        .KHR_calibrated_timestamps =
-@@ -424,8 +424,11 @@ panvk_per_arch(get_physical_device_features)(
+@@ -424,9 +424,12 @@ panvk_per_arch(get_physical_device_features)(
        .storageBuffer8BitAccess = true,
        .uniformAndStorageBuffer8BitAccess = true,
        .storagePushConstant8 = true,
@@ -25,3 +25,5 @@ index 85ebe96..2230235 100644
        .shaderFloat16 = PAN_ARCH >= 10,
        .shaderInt8 = true,
        /* In theory, update-after-bind is supported on bifrost, but the
+       nl -ba src/panfrost/vulkan/panvk_vX_physical_device.c | sed -n '415,455p'
+       
