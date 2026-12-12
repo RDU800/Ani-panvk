@@ -1,0 +1,190 @@
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 7c1536e..756b13e 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -21,7 +21,12 @@
+ #include <unistd.h>
+ #endif
+ 
++#include <stdio.h>
++#include <string.h>
++
+ #include "util/disk_cache.h"
++#include "util/log.h"
++#include "util/macros.h"
+ #include "util/os_misc.h"
+ #include "util/u_atomic.h"
+ #include "git_sha1.h"
+@@ -413,6 +418,84 @@ get_device_sync_types(struct panvk_physical_device *device,
+    return VK_SUCCESS;
+ }
+ 
++static uint32_t
++panvk_compat_parse(const char *text)
++{
++   static const struct {
++      const char *name;
++      uint32_t bits;
++   } names[] = {
++      {"float16", PANVK_COMPAT_NO_FLOAT16},
++      {"pipelinebinary", PANVK_COMPAT_NO_PIPELINE_BINARY},
++      {"robustness2", PANVK_COMPAT_NO_ROBUSTNESS2_KHR},
++      {"pgq", PANVK_COMPAT_NO_PGQ},
++      {"extras", PANVK_COMPAT_NO_EXTRAS},
++      {"api13", PANVK_COMPAT_API_1_3},
++      {"maliname", PANVK_COMPAT_MALI_NAME},
++      {"all", PANVK_COMPAT_ALL},
++      {"none", 0},
++   };
++   uint32_t mask = 0;
++   char buf[256];
++   snprintf(buf, sizeof(buf), "%s", text);
++   for (char *save = NULL, *tok = strtok_r(buf, " ,;\t\r\n", &save); tok;
++        tok = strtok_r(NULL, " ,;\t\r\n", &save)) {
++      if (tok[0] >= '0' && tok[0] <= '9') {
++         mask |= (uint32_t)strtoul(tok, NULL, 0);
++         continue;
++      }
++      for (unsigned i = 0; i < ARRAY_SIZE(names); i++)
++         if (!strcmp(tok, names[i].name))
++            mask |= names[i].bits;
++   }
++   return mask;
++}
++
++uint32_t
++panvk_compat_mask(void)
++{
++   static int32_t state = -1; /* -1: not read yet, else the mask */
++
++   int32_t cached = p_atomic_read(&state);
++   if (cached >= 0)
++      return (uint32_t)cached;
++
++   uint32_t mask = PANVK_COMPAT_DEFAULT;
++   const char *source = "default";
++   char text[256] = "";
++
++   const char *env = getenv("PANVK_COMPAT");
++   if (env && env[0]) {
++      snprintf(text, sizeof(text), "%s", env);
++      source = "PANVK_COMPAT";
++   } else {
++#if DETECT_OS_ANDROID
++      Dl_info info;
++      if (dladdr((void *)panvk_compat_mask, &info) && info.dli_fname) {
++         char path[512];
++         snprintf(path, sizeof(path), "%s", info.dli_fname);
++         char *slash = strrchr(path, '/');
++         if (slash) {
++            snprintf(slash + 1, sizeof(path) - (slash + 1 - path), "panvk_compat.txt");
++            FILE *f = fopen(path, "r");
++            if (f) {
++               size_t n = fread(text, 1, sizeof(text) - 1, f);
++               text[n] = 0;
++               fclose(f);
++               source = "panvk_compat.txt";
++            }
++         }
++      }
++#endif
++   }
++   if (text[0])
++      mask = panvk_compat_parse(text);
++
++   mesa_logi("panvk: compat switches 0x%x from %s (%s)", mask, source, text);
++   p_atomic_set(&state, (int32_t)mask);
++   return mask;
++}
++
+ float
+ panvk_get_gpu_system_timestamp_period(const struct panvk_physical_device *device)
+ {
+@@ -501,7 +584,13 @@ panvk_physical_device_init(struct panvk_physical_device *device,
+    const char *model_name = device->model->name;
+    if (!strncmp(model_name, "Mali-", 5))
+       model_name += 5;
+-   snprintf(device->name, sizeof(device->name), "PanVK-%s MC%u", model_name, core_count);
++   if (panvk_compat_mask() & PANVK_COMPAT_MALI_NAME) {
++      /* The revision is the major version of the GPU id (r1p0 is 0x...1000). */
++      snprintf(device->name, sizeof(device->name), "Mali-%s r%u MC%u", model_name,
++               (unsigned)((device->kmod.dev->props.gpu_id >> 12) & 0xf), core_count);
++   } else {
++      snprintf(device->name, sizeof(device->name), "PanVK-%s MC%u", model_name, core_count);
++   }
+ 
+    result = get_core_masks(device, instance);
+    if (result != VK_SUCCESS)
+diff --git a/src/panfrost/vulkan/panvk_physical_device.h b/src/panfrost/vulkan/panvk_physical_device.h
+index add900d..9980ee8 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.h
++++ b/src/panfrost/vulkan/panvk_physical_device.h
+@@ -94,6 +94,24 @@ to_panvk_physical_device(struct vk_physical_device *phys_dev)
+ float panvk_get_gpu_system_timestamp_period(
+    const struct panvk_physical_device *device);
+ 
++/* Switches that make this driver look like soulexit's panvk to an application, to find which
++ * difference an application reacts to (Zandatsu's boss streaks show on this driver and not on
++ * that one). The mask comes from PANVK_COMPAT, or the file panvk_compat.txt next to the driver
++ * library, as names or a number; PANVK_COMPAT_DEFAULT when there is neither. Names: float16,
++ * pipelinebinary, robustness2, pgq, extras, api13, maliname, all, none. */
++#define PANVK_COMPAT_NO_FLOAT16         (1u << 0) /* no shaderFloat16 */
++#define PANVK_COMPAT_NO_PIPELINE_BINARY (1u << 1) /* no VK_KHR_pipeline_binary */
++#define PANVK_COMPAT_NO_ROBUSTNESS2_KHR (1u << 2) /* no VK_KHR_robustness2 */
++#define PANVK_COMPAT_NO_PGQ             (1u << 3) /* no VK_EXT_primitives_generated_query */
++#define PANVK_COMPAT_NO_EXTRAS          (1u << 4) /* no depth_clamp_zero_one, subgroup_uniform_control_flow,
++                                                   * multisampled_render_to_single_sampled */
++#define PANVK_COMPAT_API_1_3            (1u << 5) /* report Vulkan 1.3 on Bifrost */
++#define PANVK_COMPAT_MALI_NAME          (1u << 6) /* report "Mali-G52 r1 MC2" */
++#define PANVK_COMPAT_ALL                0x7fu
++#define PANVK_COMPAT_DEFAULT            PANVK_COMPAT_ALL
++
++uint32_t panvk_compat_mask(void);
++
+ VkResult panvk_physical_device_init(struct panvk_physical_device *device,
+                                     struct panvk_instance *instance,
+                                     drmDevicePtr drm_device);
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index 28d39ec..4252fb1 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -264,6 +264,21 @@ panvk_per_arch(get_physical_device_extensions)(
+       .ARM_scheduling_controls = true,
+       .ARM_rasterization_order_attachment_access = PAN_ARCH <= 7 || PAN_ARCH >= 10,
+    };
++
++   /* Compatibility switches (see panvk_compat_mask). */
++   const uint32_t compat = panvk_compat_mask();
++   if (compat & PANVK_COMPAT_NO_PIPELINE_BINARY)
++      ext->KHR_pipeline_binary = false;
++   if (compat & PANVK_COMPAT_NO_ROBUSTNESS2_KHR)
++      ext->KHR_robustness2 = false;
++   if (compat & PANVK_COMPAT_NO_PGQ)
++      ext->EXT_primitives_generated_query = false;
++   if (compat & PANVK_COMPAT_NO_EXTRAS) {
++      ext->KHR_depth_clamp_zero_one = false;
++      ext->EXT_depth_clamp_zero_one = false;
++      ext->KHR_shader_subgroup_uniform_control_flow = false;
++      ext->EXT_multisampled_render_to_single_sampled = false;
++   }
+ }
+ 
+ static bool
+@@ -432,7 +447,7 @@ panvk_per_arch(get_physical_device_features)(
+       /* 16-bit storage and 16-bit ALU already work on Bifrost (the compiler
+        * uses fp16 for mediump), and Bifrost has native fp16 arithmetic. The
+        * Arm driver on a Mali-G52 offers shaderFloat16. */
+-      .shaderFloat16 = PAN_ARCH >= 7,
++      .shaderFloat16 = PAN_ARCH >= 7 && !(panvk_compat_mask() & PANVK_COMPAT_NO_FLOAT16),
+       .shaderInt8 = true,
+       /* Bifrost: update-after-bind is real. A set that uses it is never copied into the
+        * per-draw tables on the CPU while recording (copy_desc_on_cpu), the copy job reads it
+@@ -866,7 +881,7 @@ get_api_version(const struct panvk_physical_device *device, unsigned max_cbuf_at
+    const bool bifrost_1_4 =
+       max_cbuf_atts >= 8 && device->kmod.dev->props.max_threads_per_wg >= 256 &&
+       pan_kmod_dev_is_kbase(device->kmod.dev) && device->kmod.dev->props.gpu_can_query_timestamp;
+-   if (PAN_ARCH >= 9 || bifrost_1_4)
++   if (PAN_ARCH >= 9 || (bifrost_1_4 && !(panvk_compat_mask() & PANVK_COMPAT_API_1_3)))
+       return VK_MAKE_API_VERSION(0, 1, 4, VK_HEADER_VERSION);
+ 
+    return VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION);
