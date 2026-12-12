@@ -89,6 +89,9 @@ jobs:
           for p in patches-jv/*.patch; do
             [ -f "$p" ] || continue
             echo ">>> $p"
+                      case "$p" in
+            *0105v2*) nl -ba build/src/src/panfrost/vulkan/panvk_vX_physical_device.c | sed -n '420,455p' ;;
+          esac
             git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"
             echo "- $(basename "$p")" >> PATCHES.md
           done
