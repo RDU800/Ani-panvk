@@ -89,7 +89,6 @@ jobs:
           for p in patches-jv/*.patch; do
             [ -f "$p" ] || continue
             echo ">>> $p"
-                      case "$p" in
             git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"
             echo "- $(basename "$p")" >> PATCHES.md
           done
