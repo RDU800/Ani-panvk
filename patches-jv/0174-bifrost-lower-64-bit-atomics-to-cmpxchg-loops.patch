@@ -1,0 +1,45 @@
+diff --git a/src/panfrost/compiler/bifrost/bifrost_nir.c b/src/panfrost/compiler/bifrost/bifrost_nir.c
+--- a/src/panfrost/compiler/bifrost/bifrost_nir.c
++++ b/src/panfrost/compiler/bifrost/bifrost_nir.c
+@@ -700,7 +700,30 @@
+ static bool pan_nir_lower_buf_image_access(nir_shader *nir, unsigned arch);
+ static bool bi_should_idvs(nir_shader *nir, const struct pan_compile_inputs *inputs);
+ static bool bifrost_nir_lower_vs_atomics(nir_shader *nir);
+ 
++/* nir_lower_atomics filter: true = native. ATOM_C.i64 (the 64-bit atomic with a result) stores a
++ * value whose high word is a copy of the low word, so a 64-bit add, min, max and so on come out
++ * wrong on Bifrost (Mali-G52): only exchange and compare-exchange, which build their staging
++ * vector explicitly, are trusted at 64 bits, and every other 64-bit atomic goes through a
++ * compare-exchange loop. From soulexit's panvk, where VK_KHR_shader_atomic_int64 passes the
++ * 4096 adds test on a G72 and a G76. */
++static bool
++bi_atomic_i64_supported(const nir_instr *instr, const void *data)
++{
++   const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++
++   if (intr->def.bit_size != 64)
++      return true;
++
++   switch (nir_intrinsic_atomic_op(intr)) {
++   case nir_atomic_op_xchg:
++   case nir_atomic_op_cmpxchg:
++      return true;
++   default:
++      return false;
++   }
++}
++
+ void
+ bifrost_postprocess_nir(nir_shader *nir,
+                         const struct pan_compile_inputs *inputs,
+@@ -900,6 +923,10 @@
+    if (gpu_arch >= 9)
+       NIR_PASS(_, nir, pan_nir_lower_image_64bit);
+ 
++   /* 64-bit arithmetic atomics become a 64-bit compare-exchange loop on v6 and v7. */
++   if (gpu_arch < 9)
++      NIR_PASS(_, nir, nir_lower_atomics, bi_atomic_i64_supported);
++
+    NIR_PASS(_, nir, nir_lower_image_atomics_to_global, NULL, NULL);
+ 
+    /* on Bifrost, lower MSAA load/stores to 3D load/stores */

@@ -1,0 +1,26 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index 28d39ec..bacaa9b 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -47,7 +47,9 @@ panvk_per_arch(get_physical_device_extensions)(
+    *ext = (struct vk_device_extension_table){
+       .KHR_8bit_storage = true,
+       .KHR_16bit_storage = true,
+-      .KHR_shader_atomic_int64 = PAN_ARCH >= 9,
++      /* Bifrost: the compiler lowers 64-bit arithmetic atomics to compare-exchange loops (0174),
++       * because ATOM_C.i64 stores the wrong high word. */
++      .KHR_shader_atomic_int64 = true,
+       .KHR_bind_memory2 = true,
+       .KHR_buffer_device_address = true,
+       .KHR_calibrated_timestamps =
+@@ -427,8 +429,8 @@ panvk_per_arch(get_physical_device_features)(
+       .storageBuffer8BitAccess = true,
+       .uniformAndStorageBuffer8BitAccess = true,
+       .storagePushConstant8 = true,
+-      .shaderBufferInt64Atomics = PAN_ARCH >= 9,
+-      .shaderSharedInt64Atomics = PAN_ARCH >= 9,
++      .shaderBufferInt64Atomics = true,
++      .shaderSharedInt64Atomics = true,
+       /* 16-bit storage and 16-bit ALU already work on Bifrost (the compiler
+        * uses fp16 for mediump), and Bifrost has native fp16 arithmetic. The
+        * Arm driver on a Mali-G52 offers shaderFloat16. */
