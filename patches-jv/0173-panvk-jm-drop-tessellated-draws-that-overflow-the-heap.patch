@@ -1,0 +1,60 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index 0a3974d..91f1ebe 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -71,6 +71,9 @@ struct panvk_batch {
+    uint8_t order;
+    /* Tessellation: this batch's struct poly_heap header, 0 until its first tessellated draw. */
+    uint64_t tess_heap;
++   /* What the batch's tessellated draws can take of the heap at most, in bytes (see
++    * emit_tess_jobs). */
++   uint64_t tess_heap_worst_case;
+    /* Indirect draws, and indexed draws rerouted through them: one index scan and one patch job
+     * serve all of the batch's draws. Both are queued at its first such draw (hdr.gpu != 0 from
+     * then), the entries collect here, and the batch's close hands them to the GPU. */
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..9efb163 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -45,6 +45,7 @@
+ #include "vk_format.h"
+ #include "vk_meta.h"
+ #include "vk_pipeline_layout.h"
++#include "util/log.h"
+ 
+ struct panvk_draw_data {
+    struct panvk_draw_info info;
+@@ -2332,6 +2333,33 @@ emit_tess_jobs(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw,
+    const uint32_t local = MAX2(tcs->gs.tcs_vertices_out, 1);
+    const uint32_t tcs_stride_el = tcs->gs.tcs_output_stride / 4;
+ 
++   /* The tessellator takes the domain points of every patch from the device's heap, and a draw
++    * that does not fit makes the GPU job print "heap overflow" and carry on past the end of it:
++    * stress.tess_mixed_levels hangs. What a draw can take at most is known here (the points of a
++    * patch at the highest level, 8 bytes each; an indirect draw's patch count is not, so it is
++    * counted as an eighth of the heap), and a draw that would not fit in what is left of the
++    * batch's heap is dropped, like a draw that fails an allocation: a missing patch instead of a
++    * hung GPU. */
++#ifdef PANVK_TESS_MAX_LEVEL
++   const uint64_t tess_level = PANVK_TESS_MAX_LEVEL;
++#else
++   const uint64_t tess_level = 64;
++#endif
++   const uint64_t worst_case =
++      indirect ? PANVK_TESS_HEAP_SIZE / 8
++               : (uint64_t)nr_patches * ((tess_level + 1) * (tess_level + 3) * 8 + 64);
++   if (batch->tess_heap_worst_case + worst_case > PANVK_TESS_HEAP_SIZE - (1u << 20)) {
++      static unsigned dropped_logged;
++      if (dropped_logged++ < 8)
++         mesa_logi("panvk: tessellated draw of %u patches dropped: it could take %llu KiB of the "
++                   "tessellation heap, %llu KiB already counted of %u KiB",
++                   nr_patches, (unsigned long long)(worst_case >> 10),
++                   (unsigned long long)(batch->tess_heap_worst_case >> 10),
++                   (unsigned)(PANVK_TESS_HEAP_SIZE >> 10));
++      return 0;
++   }
++   batch->tess_heap_worst_case += worst_case;
++
+    /* The batch's heap header. The first tessellated draw of every batch rewinds it on the GPU
+     * (prefix_sum), which also covers a command buffer submitted again. */
+    const bool reset_heap = !batch->tess_heap;
