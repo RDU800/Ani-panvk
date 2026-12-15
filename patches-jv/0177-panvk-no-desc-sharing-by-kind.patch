@@ -1,0 +1,125 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index f907eaf..e795e6f 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -1612,8 +1612,8 @@ panvk_desc_table_cache_key(const struct panvk_cmd_buffer *cmdbuf,
+                            const struct panvk_shader_desc_info *info, uint64_t *key,
+                            uint64_t sets[MAX_SETS])
+ {
+-   extern bool panvk_no_desc_sharing(void);
+-   if (panvk_no_desc_sharing())
++   extern bool panvk_no_desc_sharing(unsigned what);
++   if (panvk_no_desc_sharing(4))
+       return false;
+ 
+    if (info->others.count[PANVK_BIFROST_DESC_TABLE_TEXTURE] < PANVK_DESC_CACHE_MIN_TEXTURES ||
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 3ce1ff9..cd9c383 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -26,6 +26,9 @@
+ #include "util/u_atomic.h"
+ #include "git_sha1.h"
+ #include "util/u_debug.h"
++#include "util/log.h"
++#include <stdio.h>
++#include <string.h>
+ 
+ #include "vk_android.h"
+ #include "vk_device.h"
+@@ -250,17 +253,44 @@ free_disk_cache(struct panvk_physical_device *device)
+ #endif
+ }
+ 
+-/* PANVK_NO_DESC_SHARING=1 turns off every way a draw reuses descriptor tables it did not build
+- * (the texture table cache, the sampler and small texture table cache, the whole-state cache and
+- * the direct tables), to tell them apart from other causes of wrong textures. */
+-DEBUG_GET_ONCE_BOOL_OPTION(no_desc_sharing, "PANVK_NO_DESC_SHARING", false)
+-
+-bool panvk_no_desc_sharing(void);
++/* PANVK_NO_DESC_SHARING turns off the ways a draw reuses descriptor tables it did not build, to
++ * tell them apart from other causes of wrong textures. 1 or "all" turns all of them off, or a
++ * comma separated list: "tex" (the texture table cache, 256 entries and up), "small" (the sampler
++ * and small texture table cache), "state" (the whole-state cache) and "direct" (the tables read
++ * from an update-after-bind set in place). */
++bool panvk_no_desc_sharing(unsigned what);
+ 
+ bool
+-panvk_no_desc_sharing(void)
++panvk_no_desc_sharing(unsigned what)
+ {
+-   return debug_get_option_no_desc_sharing();
++   static int mask = -1;
++
++   int cached = __atomic_load_n(&mask, __ATOMIC_RELAXED);
++   if (cached < 0) {
++      cached = 0;
++      const char *env = getenv("PANVK_NO_DESC_SHARING");
++      if (env && env[0]) {
++         char buf[128];
++         snprintf(buf, sizeof(buf), "%s", env);
++         for (char *save = NULL, *tok = strtok_r(buf, " ,;", &save); tok;
++              tok = strtok_r(NULL, " ,;", &save)) {
++            if (!strcmp(tok, "1") || !strcmp(tok, "all"))
++               cached |= 15;
++            else if (!strcmp(tok, "tex"))
++               cached |= 1;
++            else if (!strcmp(tok, "small"))
++               cached |= 2;
++            else if (!strcmp(tok, "state"))
++               cached |= 4;
++            else if (!strcmp(tok, "direct"))
++               cached |= 8;
++         }
++      }
++      mesa_logi("panvk: descriptor sharing switched off for mask 0x%x (PANVK_NO_DESC_SHARING=%s)",
++                cached, env ? env : "");
++      __atomic_store_n(&mask, cached, __ATOMIC_RELAXED);
++   }
++   return (cached & what) != 0;
+ }
+ 
+ static VkResult
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index c88ac5f..7e2fdf9 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -181,8 +181,8 @@ panvk_tex_table_key(const struct panvk_descriptor_state *desc_state,
+                     const struct panvk_shader_desc_info *desc_info, uint64_t *key,
+                     uint64_t serials[MAX_SETS])
+ {
+-   extern bool panvk_no_desc_sharing(void);
+-   if (panvk_no_desc_sharing())
++   extern bool panvk_no_desc_sharing(unsigned what);
++   if (panvk_no_desc_sharing(1))
+       return false;
+ 
+    const uint32_t count = desc_info->others.count[PANVK_BIFROST_DESC_TABLE_TEXTURE];
+@@ -229,8 +229,8 @@ panvk_small_table_key(const struct panvk_descriptor_state *desc_state,
+                       const struct panvk_shader_desc_info *desc_info, uint32_t table,
+                       uint64_t *key, uint64_t serials[MAX_SETS])
+ {
+-   extern bool panvk_no_desc_sharing(void);
+-   if (panvk_no_desc_sharing())
++   extern bool panvk_no_desc_sharing(unsigned what);
++   if (panvk_no_desc_sharing(2))
+       return false;
+ 
+    const uint32_t count = desc_info->others.count[table];
+diff --git a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+index 8d13096..aeae6d5 100644
+--- a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
++++ b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
+@@ -1495,9 +1495,9 @@ choose_direct_set(struct lower_desc_ctx *ctx)
+    if (ctx->tex_sampler_sets == 0)
+       return; /* No textures or samplers: nothing to decide. */
+ 
+-   extern bool panvk_no_desc_sharing(void);
+-   if (panvk_no_desc_sharing())
+-      return; /* PANVK_NO_DESC_SHARING=1: every table is copied */
++   extern bool panvk_no_desc_sharing(unsigned what);
++   if (panvk_no_desc_sharing(8))
++      return; /* PANVK_NO_DESC_SHARING=direct or all: every table is copied */
+ 
+    const int tex_set = direct_table_set(ctx, ctx->tex_sets, ctx->direct_blocked, &tex_why);
+    int sampler_set =
