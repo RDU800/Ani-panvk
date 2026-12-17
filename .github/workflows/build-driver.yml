@@ -75,14 +75,14 @@ jobs:
           NDK_DIR="/opt/ndk/android-ndk-r29"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
- 
+  
       - name: Fetch mali-panvk source
         uses: actions/checkout@v4
         with:
-          repository: RDU800/jim-s-panvk-fork
+          repository: RDU800/panvk-kirin990
           ref: main
           path: build/src
-
+ 
       - name: Apply patches
         run: |
           BASE_SHA=$(git -C build/src rev-parse --short HEAD)
@@ -92,7 +92,7 @@ jobs:
           echo "mali-panvk $VERSION_STR @ $BASE_SHA"
           {
             printf "# Applied Patches\n\n"
-            printf "**Source:** RDU800/jim-s-panvk-fork @ \`%s\`\n\n" "$BASE_SHA"
+            printf "**Source:** RDU800/panvk-kirin990 @ \`%s\`\n\n" "$BASE_SHA"
             printf "## Patch Status\n\n"
           } > "$OUT_MD"
 
@@ -106,9 +106,27 @@ jobs:
               printf -- "- %s\n" "$base" >> "$OUT_MD"
             else
               echo ">>> SKIPPED: $base"
+              git -C build/src reset --hard HEAD
+              git -C build/src clean -fd
               printf -- "- %s *(skipped)*\n" "$base" >> "$OUT_MD"
               skipped+=("$base")
             fi
+          done
+
+          echo ""
+          echo "=========================================="
+          echo "SKIPPED PATCHES SUMMARY"
+          echo "=========================================="
+          if [ "${#skipped[@]}" -eq 0 ]; then
+            echo "None (all patches applied cleanly)."
+          else
+            printf "Total skipped: %d\n" "${#skipped[@]}"
+            for s in "${skipped[@]}"; do
+              echo "  - $s"
+            done
+          fi
+          echo "=========================================="
+
           done
 
           echo ""
