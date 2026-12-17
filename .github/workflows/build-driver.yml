@@ -73,26 +73,81 @@ jobs:
           NDK_DIR="/opt/ndk/android-ndk-r29"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
-  
+ 
+ permissions:
+  contents: write
+
+jobs:
+  build:
+    steps:
+      - name: Checkout workflow repo
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
       - name: Fetch mali-panvk source
         uses: actions/checkout@v4
         with:
-          repository: JimVulkan/mali-panvk
+          repository: RDU800/jim-s-panvk-fork
           ref: main
           path: build/src
- 
+
       - name: Apply patches
         run: |
-          echo "mali-panvk $(cat build/src/VERSION) @ $(git -C build/src rev-parse --short HEAD)"
-          printf "# Applied Patches\n\nBase: JimVulkan/mali-panvk @ %s\n\n" \
-            "$(git -C build/src rev-parse --short HEAD)" > PATCHES.md
+          BASE_SHA=$(git -C build/src rev-parse --short HEAD)
+          VERSION_STR=$(cat build/src/VERSION 2>/dev/null || echo "unknown")
+          OUT_MD="$GITHUB_WORKSPACE/PATCHES.md"
+
+          echo "mali-panvk $VERSION_STR @ $BASE_SHA"
+          {
+            printf "# Applied Patches\n\n"
+            printf "**Source:** RDU800/jim-s-panvk-fork @ \`%s\`\n\n" "$BASE_SHA"
+            printf "## Patch Status\n\n"
+          } > "$OUT_MD"
+
+          skipped=()
+
           for p in patches-jv/*.patch; do
             [ -f "$p" ] || continue
+            base=$(basename "$p")
             echo ">>> $p"
-            git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"
-            echo "- $(basename "$p")" >> PATCHES.md
+            if git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"; then
+              printf -- "- %s\n" "$base" >> "$OUT_MD"
+            else
+              echo ">>> SKIPPED: $base"
+              printf -- "- %s *(skipped)*\n" "$base" >> "$OUT_MD"
+              skipped+=("$base")
+            fi
           done
- 
+
+          echo ""
+          echo "=========================================="
+          echo "SKIPPED PATCHES SUMMARY"
+          echo "=========================================="
+          if [ "${#skipped[@]}" -eq 0 ]; then
+            echo "None (all patches applied cleanly)."
+          else
+            printf "Total skipped: %d\n" "${#skipped[@]}"
+            for s in "${skipped[@]}"; do
+              echo "  - $s"
+            done
+          fi
+          echo "=========================================="
+
+      # ... your existing Build and package steps run here ...
+
+      - name: Update front-page PATCHES.md
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add PATCHES.md
+          if ! git diff --staged --quiet; then
+            git commit -m "Update PATCHES.md for build ($GITHUB_RUN_NUMBER)"
+            git pull --rebase --autostash origin "$(git rev-parse --abbrev-ref HEAD)"
+            git push
+          fi
+
       - name: Upload review bundle
         uses: actions/upload-artifact@v4
         with:
