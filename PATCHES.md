@@ -4,6 +4,8 @@
 
 ## Patch Status
 
+- 0100-bifrost-uniform-buffer-range-64k.patch *(skipped)*
+- 0101-push-set-room-for-combined-image-samplers.patch *(skipped)*
 - 0102-nested-map-memory-reuses-mapping.patch
 - 0103-bifrost-rasterization-order-attachment-access.patch
 - 0105v2-bifrost-shader-float16.patch
