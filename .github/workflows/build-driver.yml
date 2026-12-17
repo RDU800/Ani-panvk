@@ -13,7 +13,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: true
+           
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -74,17 +76,6 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
  
- permissions:
-  contents: write
-
-jobs:
-  build:
-    steps:
-      - name: Checkout workflow repo
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: true
-
       - name: Fetch mali-panvk source
         uses: actions/checkout@v4
         with:
