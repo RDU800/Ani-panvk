@@ -88,10 +88,6 @@ jobs:
             "$(git -C build/src rev-parse --short HEAD)" > PATCHES.md
           for p in patches-jv/*.patch; do
             [ -f "$p" ] || continue
-            if [ "$(basename "$p")" = "0100-bifrost-uniform-buffer-range-64k.patch" ]; then
-              echo ">>> Skipping $p (needs rebase for new base)"
-              continue
-            fi
             echo ">>> $p"
             git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"
             echo "- $(basename "$p")" >> PATCHES.md
