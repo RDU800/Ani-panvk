@@ -78,9 +78,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: JimVulkan/mali-panvk
-          ref: main
+          ref: 58f2c5548b48b18df756edb611f187af9cd2fde
           path: build/src
-
+ 
       - name: Apply patches
         run: |
           echo "mali-panvk $(cat build/src/VERSION) @ $(git -C build/src rev-parse --short HEAD)"
@@ -92,7 +92,7 @@ jobs:
             git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"
             echo "- $(basename "$p")" >> PATCHES.md
           done
-      
+       
       - name: Upload review bundle
         uses: actions/upload-artifact@v4
         with:
