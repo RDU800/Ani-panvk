@@ -73,16 +73,18 @@ jobs:
           NDK_DIR="/opt/ndk/android-ndk-r29"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
-
+ 
       - name: Fetch mali-panvk source
         uses: actions/checkout@v4
         with:
           repository: JimVulkan/mali-panvk
-          ref: 58f2c5548b48b18df756edb611f187af9cd2fde
+          ref: main
+          fetch-depth: 50
           path: build/src
- 
+  
       - name: Apply patches
         run: |
+          git -C build/src checkout 58f2c5548b48b18df756edb611f187af9cd2fde
           echo "mali-panvk $(cat build/src/VERSION) @ $(git -C build/src rev-parse --short HEAD)"
           printf "# Applied Patches\n\nBase: JimVulkan/mali-panvk @ %s\n\n" \
             "$(git -C build/src rev-parse --short HEAD)" > PATCHES.md
@@ -92,7 +94,7 @@ jobs:
             git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"
             echo "- $(basename "$p")" >> PATCHES.md
           done
-       
+        
       - name: Upload review bundle
         uses: actions/upload-artifact@v4
         with:
