@@ -1,0 +1,173 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e0676df..e4b8f0f 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -10,6 +10,12 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <fcntl.h>
++#include <math.h>
++#include <unistd.h>
++
++#include "util/log.h"
++
+ #include "genxml/gen_macros.h"
+ 
+ #include "panvk_buffer.h"
+@@ -3271,6 +3277,146 @@ cpu_index_range(struct panvk_cmd_buffer *cmdbuf, uint32_t first, uint32_t count,
+    }
+ }
+ 
++/* A check of the smallest indexed draws (the 4-vertex quads of a HUD), made on the CPU and only
++ * counted and logged: do the vertices a draw names hold what they should, as the CPU sees them when
++ * the draw is recorded? Zandatsu's HUD streaks look like one vertex of a quad being read as zero.
++ * If the CPU sees zeros, the data was not there at record time (the game, or the memory it sits
++ * in); if it sees good data, the fault is on the GPU side. Memory is copied through a pipe, which
++ * fails with EFAULT instead of crashing when an address has no CPU mapping. */
++#define PANVK_AUDIT_MAX_INDICES 12
++
++struct panvk_draw_audit {
++   uint64_t window_start_ns;
++   unsigned checked, unreadable, mixed, all_zero, non_finite, past_buffer, other_format;
++   unsigned examples;
++   int pipe_fds[2];
++   int busy;
++};
++
++static struct panvk_draw_audit panvk_audit = {.pipe_fds = {-1, -1}};
++
++static bool
++panvk_audit_copy(const void *src, void *dst, size_t n)
++{
++   if (panvk_audit.pipe_fds[0] < 0 && pipe2(panvk_audit.pipe_fds, O_NONBLOCK | O_CLOEXEC))
++      return false;
++
++   const ssize_t w = write(panvk_audit.pipe_fds[1], src, n);
++   if (w != (ssize_t)n) {
++      char drain[64];
++      while (w > 0 && read(panvk_audit.pipe_fds[0], drain, sizeof(drain)) > 0)
++         ;
++      return false;
++   }
++   return read(panvk_audit.pipe_fds[0], dst, n) == (ssize_t)n;
++}
++
++static void
++panvk_audit_tiny_draw(struct panvk_cmd_buffer *cmdbuf, uint32_t index_count, uint32_t first_index,
++                      int32_t vertex_offset)
++{
++   const uint32_t isz = cmdbuf->state.gfx.ib.index_size;
++   if (index_count > PANVK_AUDIT_MAX_INDICES || !isz ||
++       ((uint64_t)first_index + index_count) * isz > cmdbuf->state.gfx.ib.size)
++      return;
++   if (__atomic_exchange_n(&panvk_audit.busy, 1, __ATOMIC_ACQUIRE))
++      return;
++
++   struct panvk_draw_audit *a = &panvk_audit;
++   const uint64_t now = os_time_get_nano();
++   if (!a->window_start_ns)
++      a->window_start_ns = now;
++
++   const struct vk_vertex_input_state *vi = cmdbuf->vk.dynamic_graphics_state.vi;
++   const uint32_t *strides = cmdbuf->vk.dynamic_graphics_state.vi_binding_strides;
++
++   /* The first attribute that is per vertex and a 32-bit float vector. */
++   int attr = -1;
++   unsigned comps = 0;
++   u_foreach_bit(i, vi->attributes_valid) {
++      const struct vk_vertex_attribute_state *at = &vi->attributes[i];
++      if (vi->bindings[at->binding].input_rate != VK_VERTEX_INPUT_RATE_VERTEX ||
++          !strides[at->binding])
++         continue;
++      if (at->format == VK_FORMAT_R32G32B32A32_SFLOAT || at->format == VK_FORMAT_R32G32B32_SFLOAT)
++         comps = 3;
++      else if (at->format == VK_FORMAT_R32G32_SFLOAT)
++         comps = 2;
++      else
++         break;
++      attr = i;
++      break;
++   }
++
++   uint8_t raw[PANVK_AUDIT_MAX_INDICES * 4];
++   if (attr < 0) {
++      a->other_format++;
++   } else if (!panvk_audit_copy((const void *)(uintptr_t)(cmdbuf->state.gfx.ib.dev_addr +
++                                                          (uint64_t)first_index * isz),
++                                raw, (size_t)index_count * isz)) {
++      a->unreadable++;
++   } else {
++      const struct vk_vertex_attribute_state *at = &vi->attributes[attr];
++      const uint32_t stride = strides[at->binding];
++      const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[at->binding];
++      unsigned zero = 0, nonzero = 0, bad = 0;
++      bool past = false, readable = true;
++      for (uint32_t i = 0; i < index_count && readable; i++) {
++         uint32_t idx = isz == 1 ? raw[i] : isz == 2 ? ((uint16_t *)raw)[i] : ((uint32_t *)raw)[i];
++         if (idx == (isz == 1 ? 0xffu : isz == 2 ? 0xffffu : 0xffffffffu))
++            continue; /* primitive restart */
++         const uint64_t off = ((int64_t)idx + vertex_offset) * (uint64_t)stride + at->offset;
++         if (off + comps * 4 > vb->size) {
++            past = true;
++            continue;
++         }
++         float v[3] = {0};
++         if (!panvk_audit_copy((const void *)(uintptr_t)(vb->address + off), v, comps * 4)) {
++            readable = false;
++            break;
++         }
++         bool all_zero = true, finite = true;
++         for (unsigned c = 0; c < comps; c++) {
++            all_zero &= v[c] == 0.0f;
++            finite &= isfinite(v[c]);
++         }
++         zero += all_zero;
++         nonzero += !all_zero;
++         bad += !finite;
++      }
++      if (!readable) {
++         a->unreadable++;
++      } else {
++         a->checked++;
++         a->past_buffer += past;
++         a->non_finite += bad > 0;
++         a->all_zero += (zero && !nonzero);
++         if (zero && nonzero) {
++            a->mixed++;
++            if (a->examples < 12) {
++               a->examples++;
++               mesa_logi("panvk: tiny draw with a zero first attribute vertex: %u indices (first %u), "
++                         "vertex offset %d, %u zero and %u other vertices, vertex buffer %llx",
++                         index_count, first_index, vertex_offset, zero, nonzero,
++                         (unsigned long long)vb->address);
++            }
++         }
++      }
++   }
++
++   if (now - a->window_start_ns >= 1000000000ull) {
++      mesa_logi("panvk: tiny draw audit in 1 s: %u draws of up to %u indices checked, %u not readable, "
++                "%u with a zero and a non-zero first attribute vertex, %u all zero, %u not finite, %u "
++                "past the vertex buffer, %u with another format",
++                a->checked, PANVK_AUDIT_MAX_INDICES, a->unreadable, a->mixed, a->all_zero,
++                a->non_finite, a->past_buffer, a->other_format);
++      a->checked = a->unreadable = a->mixed = a->all_zero = a->non_finite = a->past_buffer =
++         a->other_format = 0;
++      a->window_start_ns = now;
++   }
++   __atomic_store_n(&a->busy, 0, __ATOMIC_RELEASE);
++}
++
+ static void
+ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+                                uint32_t indexCount, uint32_t instanceCount,
+@@ -3285,6 +3431,8 @@ panvk_timed_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+    if (instanceCount == 0 || indexCount == 0 || cmdbuf->state.gfx.ib.size == 0)
+       return;
+ 
++   panvk_audit_tiny_draw(cmdbuf, indexCount, firstIndex, vertexOffset);
++
+    /* gl_BaseInstance is a signed integer, and it should expose the value of
+     * firstInstnace. */
+    assert(firstInstance < INT32_MAX);
