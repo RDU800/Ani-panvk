@@ -79,7 +79,7 @@ jobs:
         with:
           repository: JimVulkan/mali-panvk
           ref: main
-          fetch-depth: 50
+          fetch-depth: 0
           path: build/src
   
       - name: Apply patches
