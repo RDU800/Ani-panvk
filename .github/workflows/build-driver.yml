@@ -87,9 +87,10 @@ jobs:
 
       - name: Apply patches
         run: |
-          BASE_SHA=$(git -C build/src rev-parse --short HEAD)
+          BASE_SHA=$(git -C build/src rev-parse --short HEAD 2>/dev/null || echo "unknown")
           VERSION_STR=$(cat build/src/VERSION 2>/dev/null || echo "unknown")
           OUT_MD="$GITHUB_WORKSPACE/PATCHES.md"
+          PATCH_DIR="$GITHUB_WORKSPACE/patches-ani"
 
           echo "mali-panvk $VERSION_STR @ $BASE_SHA"
           {
@@ -98,22 +99,29 @@ jobs:
             printf "## Patch Status\n\n"
           } > "$OUT_MD"
 
+          applied=0
           skipped=()
 
-          for p in patches-jv/*.patch; do
-            [ -f "$p" ] || continue
-            base=$(basename "$p")
-            echo ">>> $p"
-            if git -C build/src apply --3way "$GITHUB_WORKSPACE/$p"; then
-              printf -- "- %s\n" "$base" >> "$OUT_MD"
-            else
-              echo ">>> SKIPPED: $base"
-              git -C build/src reset --hard HEAD
-              git -C build/src clean -fd
-              printf -- "- %s *(skipped)*\n" "$base" >> "$OUT_MD"
-              skipped+=("$base")
-            fi
-          done
+          if [ -d "$PATCH_DIR" ]; then
+            for p in "$PATCH_DIR"/*.patch; do
+              [ -e "$p" ] || continue
+              base=$(basename "$p")
+              echo ">>> $p"
+              if git -C build/src apply --3way --whitespace=nowarn "$p"; then
+                git -C build/src add -A
+                printf -- "- %s\n" "$base" >> "$OUT_MD"
+                applied=$((applied + 1))
+              else
+                echo ">>> SKIPPED: $base"
+                git -C build/src reset --hard HEAD
+                git -C build/src clean -fd
+                printf -- "- %s *(skipped)*\n" "$base" >> "$OUT_MD"
+                skipped+=("$base")
+              fi
+            done
+          fi
+
+          printf "\n**Summary:** %d applied, %d skipped\n" "$applied" "${#skipped[@]}" >> "$OUT_MD"
 
           echo ""
           echo "=========================================="
@@ -128,7 +136,7 @@ jobs:
             done
           fi
           echo "=========================================="
-
+ 
       - name: Build Ani-panvk
         env:
           ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
