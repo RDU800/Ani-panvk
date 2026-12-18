@@ -1,10 +1,12 @@
 #!/bin/sh
-# ani-build.sh <workdir> <build-number> — build Ani-panvk on soulexit's base.
+# ani-build.sh <workdir> <build-number> — build Ani-panvk from RDU800/panvk-kirin990.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${1:-$ROOT/work}"
 BUILD_NO="${2:?usage: ani-build.sh <workdir> <build-number>}"
+SOURCE_REPO="${ANI_SOURCE_REPO:-RDU800/panvk-kirin990}"
+MESA_DIR="$ROOT/build/src"
 PATCHES="${ANI_PATCHES_DIR:-$ROOT/patches-ani}"
 REPORT="$WORK/ani-patch-report.txt"
 OUT_DIST="$WORK/dist"
@@ -12,48 +14,43 @@ OUT_DIST="$WORK/dist"
 mkdir -p "$WORK" "$OUT_DIST"
 : > "$REPORT"
 
-# 1. Source tree setup: use prepare-tree.sh if present, otherwise reuse build/src.
-if [ -f "$ROOT/scripts/prepare-tree.sh" ]; then
-  sh "$ROOT/scripts/prepare-tree.sh" "$WORK"
-elif [ -d "$ROOT/build/src" ]; then
-  if [ ! -e "$WORK/mesa" ]; then
-    ln -s "$ROOT/build/src" "$WORK/mesa"
-  fi
-  echo "info: using pre-checked-out $ROOT/build/src as $WORK/mesa" | tee -a "$REPORT"
-else
-  echo "error: missing scripts/prepare-tree.sh and no $ROOT/build/src found" | tee -a "$REPORT" >&2
+# 1. Require the fork checkout already fetched by the workflow into build/src.
+if [ ! -d "$MESA_DIR" ]; then
+  echo "error: expected fork source at $MESA_DIR (from $SOURCE_REPO)" | tee -a "$REPORT" >&2
   exit 1
 fi
 
-MESA_DIR="$WORK/mesa"
+if [ -d "$MESA_DIR/.git" ]; then
+  BASE_SHA="$(git -C "$MESA_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+else
+  BASE_SHA="unknown"
+fi
+echo "source: $SOURCE_REPO @ $BASE_SHA ($MESA_DIR)" | tee -a "$REPORT"
 
 # 2. Apply any extra patches from patches-ani/ (non-fatal; skipped ones are logged).
 applied=0
 skipped=0
 if [ -d "$PATCHES" ] && [ -d "$MESA_DIR/.git" ]; then
-  (
-    cd "$MESA_DIR"
-    for p in "$PATCHES"/*.patch; do
-      [ -e "$p" ] || continue
-      name="$(basename "$p")"
-      if git apply --check --whitespace=nowarn "$p" 2>/dev/null; then
-        git apply --whitespace=nowarn "$p"
-        git add -A
-        git -c user.name=build -c user.email=build@localhost commit -q -m "$name"
-        echo "applied  $name" | tee -a "$REPORT"
-        applied=$((applied + 1))
-      else
-        git reset --hard HEAD >/dev/null 2>&1 || true
-        git clean -fd >/dev/null 2>&1 || true
-        echo "SKIPPED  $name (does not apply to this tree)" | tee -a "$REPORT"
-        skipped=$((skipped + 1))
-      fi
-    done
-  )
+  for p in "$PATCHES"/*.patch; do
+    [ -e "$p" ] || continue
+    name="$(basename "$p")"
+    if git -C "$MESA_DIR" apply --check --whitespace=nowarn "$p" 2>/dev/null; then
+      git -C "$MESA_DIR" apply --whitespace=nowarn "$p"
+      git -C "$MESA_DIR" add -A
+      git -C "$MESA_DIR" -c user.name=build -c user.email=build@localhost commit -q -m "$name"
+      echo "applied  $name" | tee -a "$REPORT"
+      applied=$((applied + 1))
+    else
+      git -C "$MESA_DIR" reset --hard HEAD >/dev/null 2>&1 || true
+      git -C "$MESA_DIR" clean -fd >/dev/null 2>&1 || true
+      echo "SKIPPED  $name (does not apply to this tree)" | tee -a "$REPORT"
+      skipped=$((skipped + 1))
+    fi
+  done
 fi
 echo "ani patches: $applied applied, $skipped skipped" | tee -a "$REPORT"
 
-# 3. Build libvulkan_panfrost.so (via build-android.sh if present, else meson + ninja).
+# 3. Build libvulkan_panfrost.so using NDK r29.
 NDK="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}"
 if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
   echo "error: ANDROID_NDK_ROOT / ANDROID_NDK_HOME is not set" >&2
@@ -62,7 +59,15 @@ fi
 
 SO="$OUT_DIST/libvulkan_panfrost.so"
 
-if [ -f "$ROOT/scripts/build-android.sh" ]; then
+if [ -x "$MESA_DIR/build.sh" ]; then
+  (cd "$MESA_DIR" && ./build.sh "$NDK")
+  FOUND_SO="$(find "$MESA_DIR" "$OUT_DIST" -name 'libvulkan_panfrost.so' 2>/dev/null | head -n 1 || true)"
+  if [ -z "$FOUND_SO" ] || [ ! -f "$FOUND_SO" ]; then
+    echo "error: build.sh did not produce libvulkan_panfrost.so" >&2
+    exit 1
+  fi
+  [ "$FOUND_SO" = "$SO" ] || cp "$FOUND_SO" "$SO"
+elif [ -f "$ROOT/scripts/build-android.sh" ]; then
   TMP_BUILD="$WORK/.build-android-ani.sh"
   sed 's/G76-k990/Ani-panvk/' "$ROOT/scripts/build-android.sh" > "$TMP_BUILD"
   ANDROID_NDK_ROOT="$NDK" sh "$TMP_BUILD" "$WORK" "$BUILD_NO"
@@ -121,8 +126,8 @@ cat > "$T/meta.json" <<JSON
 {
   "schemaVersion": 1,
   "name": "$NAME",
-  "description": "Ani-panvk: PanVK over the stock mali_kbase driver, built on soulexit's panvk (Mesa a379b735 + zenithblue-oss/panvk-kbase-android) with Mali-G52 performance patches.",
-  "author": "RDU800 (based on soulexit's panvk)",
+  "description": "Ani-panvk built from $SOURCE_REPO ($BASE_SHA).",
+  "author": "RDU800",
   "packageVersion": "$BUILD_NO",
   "vendor": "Mesa",
   "driverVersion": "Mesa 27.0.0-devel / Ani-panvk $BUILD_NO",
