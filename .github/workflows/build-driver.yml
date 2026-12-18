@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore:
+      - 'PATCHES.md'
 
 permissions:
   contents: write
@@ -127,15 +129,10 @@ jobs:
           fi
           echo "=========================================="
 
-      - name: Build and package (mali-panvk build.sh)
-        run: |
-          cd build/src
-          ./build.sh "$ANDROID_NDK_HOME"
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          T=$(mktemp -d)
-          unzip -q dist/*.zip -d "$T"
-          sed -i -E 's/"name": *"[^"]*"/"name": "ani-panvk-build-${{ github.run_number }}"/; s/"packageVersion": *"[^"]*"/"packageVersion": "${{ github.run_number }}"/' "$T/meta.json"
-          (cd "$T" && zip -qr "$GITHUB_WORKSPACE/dist/ani-panvk-build-${{ github.run_number }}.zip" .)
+      - name: Build Ani-panvk
+        env:
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
+        run: sh scripts/ani-build.sh "$RUNNER_TEMP/ani-work" "${{ github.run_number }}"
 
       - name: Update front-page PATCHES.md
         run: |
@@ -153,8 +150,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: review-files
-          path: build/review
+          name: review
+          path: |
+            ${{ runner.temp }}/ani-work/dist/ani-review-tree.tar.gz
+            ${{ runner.temp }}/ani-work/ani-patch-report.txt
           if-no-files-found: ignore
 
       - name: Upload release artifact
@@ -171,3 +170,4 @@ jobs:
           files: |
             dist/*.zip
             PATCHES.md
+            
