@@ -1,0 +1,24 @@
+diff --git a/src/panfrost/vulkan/panvk_v7_knobs.h b/src/panfrost/vulkan/panvk_v7_knobs.h
+index a7aa9ff..8a74e02 100644
+--- a/src/panfrost/vulkan/panvk_v7_knobs.h
++++ b/src/panfrost/vulkan/panvk_v7_knobs.h
+@@ -31,14 +31,17 @@ panvk_v7_knob_tex_waterfall(void)
+    return v;
+ }
+ 
+-/* PANVK_V7_IDVS: -1 = default rules, 0 = never, 1 = also on quirked GPUs. */
++/* PANVK_V7_IDVS: -1 = default rules, 0 = never, 1 = also on quirked GPUs.
++ * ani 0102 (test): off unless PANVK_V7_IDVS=1, to compare the vertex/tiler
++ * time of the main scene pass without IDVS.
++ */
+ static inline int
+ panvk_v7_knob_idvs(void)
+ {
+    static int v = -2;
+    if (v == -2) {
+       const char *e = getenv("PANVK_V7_IDVS");
+-      v = e ? (e[0] == '1' ? 1 : 0) : -1;
++      v = e ? (e[0] == '1' ? 1 : 0) : 0;
+    }
+    return v;
+ }
