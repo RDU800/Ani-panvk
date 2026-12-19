@@ -1,0 +1,174 @@
+diff --git a/src/panfrost/vulkan/panvk_wsi.c b/src/panfrost/vulkan/panvk_wsi.c
+index e485002..15b7e7e 100644
+--- a/src/panfrost/vulkan/panvk_wsi.c
++++ b/src/panfrost/vulkan/panvk_wsi.c
+@@ -57,6 +57,10 @@ panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
+ #include "panvk_image.h"
+ #include "vk_object.h"
+ #include "vk_android.h"
++#include "util/log.h"
++#include "util/macros.h"
++#include "util/os_time.h"
++#include "util/simple_mtx.h"
+ 
+ struct panvk_android_swapchain_image {
+    struct wsi_image base;
+@@ -258,6 +262,133 @@ panvk_android_swapchain_wait_for_present2(struct wsi_swapchain *swapchain,
+    return present_id <= chain->completed_present_id ? VK_SUCCESS : VK_TIMEOUT;
+ }
+ 
++/* Present timing: how often frames leave the driver, and where the time of a
++ * present goes (wait for the GPU, copy to the window, post).  One line per
++ * 10 s, and a total for the session, in the app's logcat.  The intervals
++ * are binned in 0.5 ms steps, the last bin catches everything from 255.5 ms. */
++#define PANVK_PRES_BIN_US 500
++#define PANVK_PRES_BINS 512
++#define PANVK_PRES_WINDOW_NS (10ull * 1000000000ull)
++
++struct panvk_pres_hist {
++   uint32_t n, over33, over50, over100;
++   uint64_t sum_ns, max_ns;
++   uint32_t bin[PANVK_PRES_BINS];
++};
++
++struct panvk_pres_phase {
++   uint64_t sum_ns, max_ns;
++};
++
++static struct {
++   simple_mtx_t lock;
++   uint64_t last_start_ns, window_start_ns;
++   struct panvk_pres_hist win, total;
++   struct panvk_pres_phase idle, copy, post;
++} panvk_pres = {.lock = SIMPLE_MTX_INITIALIZER};
++
++static void
++panvk_pres_hist_add(struct panvk_pres_hist *h, uint64_t ns)
++{
++   uint64_t b = ns / 1000 / PANVK_PRES_BIN_US;
++   h->bin[MIN2(b, PANVK_PRES_BINS - 1)]++;
++   h->n++;
++   h->sum_ns += ns;
++   h->max_ns = MAX2(h->max_ns, ns);
++   h->over33 += ns > 33400000ull;
++   h->over50 += ns > 50000000ull;
++   h->over100 += ns > 100000000ull;
++}
++
++/* The interval (ms) that p percent of the frames were at or under. */
++static double
++panvk_pres_hist_pct(const struct panvk_pres_hist *h, double p)
++{
++   if (!h->n)
++      return 0.0;
++   const uint64_t want = MAX2((uint64_t)((p / 100.0) * h->n + 0.999999), 1);
++   uint64_t seen = 0;
++   for (unsigned i = 0; i < PANVK_PRES_BINS; i++) {
++      seen += h->bin[i];
++      if (seen >= want)
++         return i == PANVK_PRES_BINS - 1 ? h->max_ns / 1e6
++                                         : (i + 1) * PANVK_PRES_BIN_US / 1000.0;
++   }
++   return h->max_ns / 1e6;
++}
++
++static void
++panvk_pres_phase_add(struct panvk_pres_phase *ph, uint64_t ns)
++{
++   ph->sum_ns += ns;
++   ph->max_ns = MAX2(ph->max_ns, ns);
++}
++
++static void
++panvk_pres_report_locked(uint64_t now)
++{
++   const struct panvk_pres_hist *w = &panvk_pres.win;
++   const double secs = (now - panvk_pres.window_start_ns) / 1e9;
++   if (w->n) {
++      const double p99 = panvk_pres_hist_pct(w, 99.0);
++      const double p999 = panvk_pres_hist_pct(w, 99.9);
++      mesa_logi("panvk: present %.1f s: %u frames (%.1f fps), interval avg "
++                "%.2f p50 %.1f p90 %.1f p99 %.1f (1%% low %.1f fps) p99.9 "
++                "%.1f (0.1%% low %.1f fps) max %.1f ms; over 33.4 ms %u, "
++                "over 50 ms %u, over 100 ms %u",
++                secs, w->n, w->n / secs, w->sum_ns / 1e6 / w->n,
++                panvk_pres_hist_pct(w, 50.0), panvk_pres_hist_pct(w, 90.0),
++                p99, 1000.0 / p99, p999, 1000.0 / p999, w->max_ns / 1e6,
++                w->over33, w->over50, w->over100);
++      mesa_logi("panvk: present time a frame (avg/max ms): wait for the GPU "
++                "%.2f/%.1f, lock and copy %.2f/%.1f, post to the window "
++                "%.2f/%.1f",
++                panvk_pres.idle.sum_ns / 1e6 / w->n,
++                panvk_pres.idle.max_ns / 1e6,
++                panvk_pres.copy.sum_ns / 1e6 / w->n,
++                panvk_pres.copy.max_ns / 1e6,
++                panvk_pres.post.sum_ns / 1e6 / w->n,
++                panvk_pres.post.max_ns / 1e6);
++   }
++   const struct panvk_pres_hist *t = &panvk_pres.total;
++   if (t->n) {
++      const double p99 = panvk_pres_hist_pct(t, 99.0);
++      const double p999 = panvk_pres_hist_pct(t, 99.9);
++      mesa_logi("panvk: present session total: %u frames, p50 %.1f p99 %.1f "
++                "(1%% low %.1f fps) p99.9 %.1f (0.1%% low %.1f fps) max %.1f "
++                "ms; over 33.4 ms %u, over 50 ms %u, over 100 ms %u",
++                t->n, panvk_pres_hist_pct(t, 50.0), p99, 1000.0 / p99, p999,
++                1000.0 / p999, t->max_ns / 1e6, t->over33, t->over50,
++                t->over100);
++   }
++   memset(&panvk_pres.win, 0, sizeof(panvk_pres.win));
++   memset(&panvk_pres.idle, 0, sizeof(panvk_pres.idle));
++   memset(&panvk_pres.copy, 0, sizeof(panvk_pres.copy));
++   memset(&panvk_pres.post, 0, sizeof(panvk_pres.post));
++   panvk_pres.window_start_ns = now;
++}
++
++static void
++panvk_pres_note(uint64_t start, uint64_t idle_done, uint64_t copy_done,
++                uint64_t end)
++{
++   simple_mtx_lock(&panvk_pres.lock);
++   if (!panvk_pres.window_start_ns)
++      panvk_pres.window_start_ns = start;
++   if (panvk_pres.last_start_ns) {
++      const uint64_t interval = start - panvk_pres.last_start_ns;
++      panvk_pres_hist_add(&panvk_pres.win, interval);
++      panvk_pres_hist_add(&panvk_pres.total, interval);
++      panvk_pres_phase_add(&panvk_pres.idle, idle_done - start);
++      panvk_pres_phase_add(&panvk_pres.copy, copy_done - idle_done);
++      panvk_pres_phase_add(&panvk_pres.post, end - copy_done);
++   }
++   panvk_pres.last_start_ns = start;
++   if (end - panvk_pres.window_start_ns >= PANVK_PRES_WINDOW_NS)
++      panvk_pres_report_locked(end);
++   simple_mtx_unlock(&panvk_pres.lock);
++}
++
+ static VkResult
+ panvk_android_swapchain_queue_present(
+    struct wsi_swapchain *swapchain,
+@@ -270,7 +401,10 @@ panvk_android_swapchain_queue_present(
+       return VK_ERROR_OUT_OF_DATE_KHR;
+ 
+    VK_FROM_HANDLE(vk_device, dev, swapchain->device);
++   const uint64_t pres_start = os_time_get_nano();
+    dev->dispatch_table.DeviceWaitIdle(swapchain->device);
++   const uint64_t pres_idle = os_time_get_nano();
++   uint64_t pres_copy = pres_idle;
+ 
+    if (chain->window && chain->images[image_index].ahb) {
+       ANativeWindow_Buffer win_buf;
+@@ -289,11 +423,13 @@ panvk_android_swapchain_queue_present(
+             }
+             AHardwareBuffer_unlock(chain->images[image_index].ahb, NULL);
+          }
++         pres_copy = os_time_get_nano();
+          ANativeWindow_unlockAndPost(chain->window);
+       }
+    }
+ 
+    chain->completed_present_id = MAX2(chain->completed_present_id, present_id);
++   panvk_pres_note(pres_start, pres_idle, pres_copy, os_time_get_nano());
+ 
+    return VK_SUCCESS;
+ }
