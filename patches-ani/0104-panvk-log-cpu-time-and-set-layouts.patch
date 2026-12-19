@@ -1,0 +1,356 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 241fe04..caf8575 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -12,6 +12,7 @@
+ #include "../../lib/pan_trace_gate.h"
+ #include "genxml/gen_macros.h"
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+@@ -868,6 +869,7 @@ panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf,
+ VKAPI_ATTR VkResult VKAPI_CALL
+ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
+ {
++   PANVK_CPU_PROF(END_CMD);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    panvk_per_arch(cmd_close_batch)(cmdbuf);
+@@ -1017,6 +1019,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+                                     const VkDependencyInfo *pDependencyInfo)
+ {
++   PANVK_CPU_PROF(BARRIER);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    /* Yuzu-based emulators (Eden) record ~40 barriers per frame inside
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index af2102b..7c07f1e 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -15,6 +15,7 @@
+ #include "../../lib/pan_trace_gate.h"
+ #include "genxml/gen_macros.h"
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_device_memory.h"
+ #include "panvk_cmd_alloc.h"
+@@ -4375,6 +4376,7 @@ panvk_per_arch(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
+                         uint32_t instanceCount, uint32_t firstVertex,
+                         uint32_t firstInstance)
+ {
++   PANVK_CPU_PROF(DRAW);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (instanceCount == 0 || vertexCount == 0)
+@@ -4574,6 +4576,7 @@ panvk_per_arch(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+                                uint32_t firstIndex, int32_t vertexOffset,
+                                uint32_t firstInstance)
+ {
++   PANVK_CPU_PROF(DRAW);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (instanceCount == 0 || indexCount == 0)
+@@ -7938,6 +7941,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+                                   const VkRenderingInfo *pRenderingInfo)
+ {
++   PANVK_CPU_PROF(BEGIN_RP);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_cmd_graphics_state *state = &cmdbuf->state.gfx;
+    bool resuming = pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT;
+@@ -8044,6 +8048,7 @@ panvk_per_arch(CmdEndRendering2KHR)(
+    VkCommandBuffer commandBuffer,
+    UNUSED const VkRenderingEndInfoKHR *pRenderingEndInfo)
+ {
++   PANVK_CPU_PROF(END_RP);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    p_atomic_inc(&panvk_mem_stats.batch_why[3]);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 00ab3da..0907316 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -16,6 +16,7 @@
+ 
+ #include "kmod/kbase_kmod.h"
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_cmd_buffer.h"
+ #include "panvk_device.h"
+ #include "panvk_entrypoints.h"
+@@ -454,6 +455,28 @@ panvk_gprof_report_locked(uint64_t now)
+       const uint64_t dcg = p_atomic_xchg(&panvk_mem_stats.desc_copy_gpu, 0);
+       mesa_logi("GPROF descriptor copies/s: CPU %.0f, GPU job %.0f",
+                 dcc / secs, dcg / secs);
++      {
++         /* ani 0104: CPU time inside the entry points, in ms per second,
++          * calls per second and microseconds a call. */
++         static const char *const cpu_names[PANVK_CPU_PROF_COUNT] = {
++            "draw", "bind vertex/index buffers", "bind descriptor sets",
++            "push descriptor set", "push constants", "begin rendering",
++            "end rendering", "pipeline barrier", "image copy/blit/clear",
++            "end command buffer"};
++         char line[512];
++         int len = snprintf(line, sizeof(line), "GPROF cpu time in entry points:");
++         double cpu_total_ms = 0;
++         for (unsigned k = 0; k < PANVK_CPU_PROF_COUNT; k++) {
++            const uint64_t ns = p_atomic_xchg(&panvk_mem_stats.cpu_ns[k], 0);
++            const uint64_t n = p_atomic_xchg(&panvk_mem_stats.cpu_n[k], 0);
++            cpu_total_ms += ns / 1e6 / secs;
++            if (n && len > 0 && len < (int)sizeof(line))
++               len += snprintf(line + len, sizeof(line) - len,
++                               " %s %.1f ms/s (%.0f/s, %.1f us);", cpu_names[k],
++                               ns / 1e6 / secs, n / secs, ns / 1e3 / n);
++         }
++         mesa_logi("%s total %.1f ms/s", line, cpu_total_ms);
++      }
+       const uint64_t prh = p_atomic_xchg(&panvk_mem_stats.push_reuse_hit, 0);
+       const uint64_t prm = p_atomic_xchg(&panvk_mem_stats.push_reuse_miss, 0);
+       mesa_logi("GPROF push uniform blocks/s: reused %.0f, new %.0f",
+diff --git a/src/panfrost/vulkan/panvk_cpu_prof.h b/src/panfrost/vulkan/panvk_cpu_prof.h
+new file mode 100644
+index 0000000..9cfa2f3
+--- /dev/null
++++ b/src/panfrost/vulkan/panvk_cpu_prof.h
+@@ -0,0 +1,50 @@
++/*
++ * ani 0104: CPU time spent inside the driver, per kind of entry point.
++ *
++ * PANVK_CPU_PROF(DRAW) at the top of a function times the whole function,
++ * whatever way it returns.  The counters are in panvk_mem_stats and are
++ * printed with the GPU profile (jm/panvk_vX_gpu_queue.c).
++ */
++#ifndef PANVK_CPU_PROF_H
++#define PANVK_CPU_PROF_H
++
++#include <stdint.h>
++
++#include "util/os_time.h"
++#include "util/u_atomic.h"
++
++#include "panvk_priv_bo.h"
++
++enum panvk_cpu_prof_id {
++   PANVK_CPU_DRAW,       /* vkCmdDraw, vkCmdDrawIndexed */
++   PANVK_CPU_BIND_VB,    /* vkCmdBindVertexBuffers2, vkCmdBindIndexBuffer2 */
++   PANVK_CPU_BIND_SETS,  /* vkCmdBindDescriptorSets */
++   PANVK_CPU_PUSH_SET,   /* vkCmdPushDescriptorSet, with template too */
++   PANVK_CPU_PUSH_CONST, /* vkCmdPushConstants */
++   PANVK_CPU_BEGIN_RP,   /* vkCmdBeginRendering */
++   PANVK_CPU_END_RP,     /* vkCmdEndRendering */
++   PANVK_CPU_BARRIER,    /* vkCmdPipelineBarrier2 */
++   PANVK_CPU_META,       /* image copies, blits, resolves, attachment clears */
++   PANVK_CPU_END_CMD,    /* vkEndCommandBuffer */
++   PANVK_CPU_PROF_COUNT,
++};
++
++struct panvk_cpu_prof_scope {
++   int64_t t0;
++   unsigned id;
++};
++
++static inline void
++panvk_cpu_prof_scope_end(struct panvk_cpu_prof_scope *s)
++{
++   p_atomic_add(&panvk_mem_stats.cpu_ns[s->id],
++                (uint64_t)(os_time_get_nano() - s->t0));
++   p_atomic_inc(&panvk_mem_stats.cpu_n[s->id]);
++}
++
++#define PANVK_CPU_PROF(what)                                                   \
++   struct panvk_cpu_prof_scope panvk_cpu_prof_scope                            \
++      __attribute__((cleanup(panvk_cpu_prof_scope_end))) = {                   \
++      os_time_get_nano(), PANVK_CPU_##what}
++
++#endif
+diff --git a/src/panfrost/vulkan/panvk_priv_bo.h b/src/panfrost/vulkan/panvk_priv_bo.h
+index bbb149d..ba25f66 100644
+--- a/src/panfrost/vulkan/panvk_priv_bo.h
++++ b/src/panfrost/vulkan/panvk_priv_bo.h
+@@ -71,6 +71,8 @@ struct panvk_mem_stats {
+    uint64_t desc_copy_cpu, desc_copy_gpu;
+    /* Push uniform blocks reused / built (jm-v7 127). */
+    uint64_t push_reuse_hit, push_reuse_miss;
++   /* CPU time spent inside entry points (panvk_cpu_prof.h), ns and calls. */
++   uint64_t cpu_ns[16], cpu_n[16];
+ };
+ 
+ extern struct panvk_mem_stats panvk_mem_stats;
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+index 38385e6..4c6a057 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_desc_state.c
+@@ -11,6 +11,7 @@
+ 
+ #include "genxml/gen_macros.h"
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+@@ -408,6 +409,7 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
+    VkCommandBuffer commandBuffer,
+    const VkBindDescriptorSetsInfoKHR *pBindDescriptorSetsInfo)
+ {
++   PANVK_CPU_PROF(BIND_SETS);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    /* TODO: Invalidate only if the shader tables are disturbed */
+@@ -462,6 +464,7 @@ panvk_per_arch(CmdPushDescriptorSet2KHR)(
+    VkCommandBuffer commandBuffer,
+    const VkPushDescriptorSetInfoKHR *pPushDescriptorSetInfo)
+ {
++   PANVK_CPU_PROF(PUSH_SET);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (pPushDescriptorSetInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
+@@ -489,6 +492,7 @@ panvk_per_arch(CmdPushDescriptorSetWithTemplate2KHR)(
+    VkCommandBuffer commandBuffer, const VkPushDescriptorSetWithTemplateInfoKHR
+                                      *pPushDescriptorSetWithTemplateInfo)
+ {
++   PANVK_CPU_PROF(PUSH_SET);
+    VK_FROM_HANDLE(vk_descriptor_update_template, template,
+                   pPushDescriptorSetWithTemplateInfo->descriptorUpdateTemplate);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/panvk_vX_cmd_draw.c
+index 3fc73b7..e7ef25a 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_draw.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+@@ -1166,6 +1167,7 @@ panvk_per_arch(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
+                                       const VkDeviceSize *pSizes,
+                                       const VkDeviceSize *pStrides)
+ {
++   PANVK_CPU_PROF(BIND_VB);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    assert(firstBinding + bindingCount <= MAX_VBS);
+@@ -1209,6 +1211,7 @@ panvk_per_arch(CmdBindIndexBuffer2)(VkCommandBuffer commandBuffer,
+                                     VkBuffer buffer, VkDeviceSize offset,
+                                     VkDeviceSize size, VkIndexType indexType)
+ {
++   PANVK_CPU_PROF(BIND_VB);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(panvk_buffer, buf, buffer);
+ 
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_meta.c b/src/panfrost/vulkan/panvk_vX_cmd_meta.c
+index a145621..b24599f 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_meta.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_meta.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_meta.h"
+ #include "panvk_entrypoints.h"
+@@ -316,6 +317,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdBlitImage2)(VkCommandBuffer commandBuffer,
+                               const VkBlitImageInfo2 *pBlitImageInfo)
+ {
++   PANVK_CPU_PROF(META);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_graphics_save_ctx save = {0};
+@@ -329,6 +331,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdResolveImage2)(VkCommandBuffer commandBuffer,
+                                  const VkResolveImageInfo2 *pResolveImageInfo)
+ {
++   PANVK_CPU_PROF(META);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_graphics_save_ctx save = {0};
+@@ -345,6 +348,7 @@ panvk_per_arch(CmdClearAttachments)(VkCommandBuffer commandBuffer,
+                                     uint32_t rectCount,
+                                     const VkClearRect *pRects)
+ {
++   PANVK_CPU_PROF(META);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_graphics_save_ctx save = {0};
+@@ -2598,6 +2602,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
+                               const VkCopyImageInfo2 *pCopyImageInfo)
+ {
++   PANVK_CPU_PROF(META);
+    VK_FROM_HANDLE(panvk_image, dst, pCopyImageInfo->dstImage);
+ 
+    if (!dst->bc_emul || !PANVK_DEBUG(BC_TIMING)) {
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+index d5a5e45..24c8261 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_push_constant.c
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+ #include "panvk_device_memory.h"
+@@ -242,6 +243,7 @@ panvk_per_arch(CmdPushConstants2KHR)(
+    VkCommandBuffer commandBuffer,
+    const VkPushConstantsInfoKHR *pPushConstantsInfo)
+ {
++   PANVK_CPU_PROF(PUSH_CONST);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (pPushConstantsInfo->stageFlags &
+diff --git a/src/panfrost/vulkan/panvk_vX_descriptor_set_layout.c b/src/panfrost/vulkan/panvk_vX_descriptor_set_layout.c
+index f6ebad6..38365f6 100644
+--- a/src/panfrost/vulkan/panvk_vX_descriptor_set_layout.c
++++ b/src/panfrost/vulkan/panvk_vX_descriptor_set_layout.c
+@@ -25,6 +25,7 @@
+ 
+ #include "genxml/gen_macros.h"
+ 
++#include "util/log.h"
+ #include "panvk_descriptor_set_layout.h"
+ #include "panvk_device.h"
+ #include "panvk_entrypoints.h"
+@@ -235,6 +236,33 @@ panvk_per_arch(CreateDescriptorSetLayout)(
+ 
+    _mesa_blake3_final(&hash_ctx, layout->vk.blake3);
+ 
++   /* ani 0104: log the layouts that matter for draw cost (big or update
++    * after bind), at most 48 lines, so the descriptor path can be read off
++    * the log. */
++   {
++      static uint32_t logged;
++      bool big = layout->flags != 0;
++      for (uint32_t b = 0; b < num_bindings; b++)
++         big |= layout->bindings[b].desc_count >= 64 ||
++                (layout->bindings[b].flags &
++                 VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT);
++      if (big && logged < 48) {
++         logged++;
++         mesa_logi("panvk: set layout %p: flags 0x%x, %u bindings, %u descs, "
++                   "%u dynamic buffers", (void *)layout, layout->flags,
++                   layout->binding_count, layout->desc_count,
++                   layout->dyn_buf_count);
++         for (uint32_t b = 0; b < num_bindings && b < 8; b++) {
++            if (!layout->bindings[b].desc_count)
++               continue;
++            mesa_logi("panvk:   binding %u: type %d, count %u, binding flags 0x%x",
++                      b, (int)layout->bindings[b].type,
++                      layout->bindings[b].desc_count,
++                      (unsigned)layout->bindings[b].flags);
++         }
++      }
++   }
++
+    vk_destroy_sorted_bindings(&device->vk, pAllocator, sorted);
+    *pSetLayout = panvk_descriptor_set_layout_to_handle(layout);
+ 

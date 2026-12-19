@@ -1,0 +1,15 @@
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index d69cf7a..23cd2bb 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -1480,6 +1480,10 @@ panvk_physical_device_finish(struct panvk_physical_device *device)
+ static const char *
+ panvk_marketing_name(const struct pan_model *model, unsigned core_count)
+ {
++   /* ani 0103: the Mali-G52 shows as "PanVK-G52 MC2", not "Mali-G52 r1 MC2". */
++   if (!strncmp(model->name, "Mali-G52", 8))
++      return "PanVK-G52";
++
+    switch (model->gpu_prod_id) {
+    case PAN_PROD_ID(11, 8, 2):
+       return core_count >= 10 ? "Mali-G715-Immortalis" : model->name;
