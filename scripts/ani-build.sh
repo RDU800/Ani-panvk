@@ -42,6 +42,10 @@ if [ -d "$PATCHES" ]; then
   for p in "$PATCHES"/*.patch; do
     [ -e "$p" ] || continue
     name="$(basename "$p")"
+    # ANI_ONLY=<file name> builds with just that one patch.
+    if [ -n "${ANI_ONLY:-}" ] && [ "$name" != "$ANI_ONLY" ]; then
+      continue
+    fi
     if git apply --check --whitespace=nowarn "$p" 2>/dev/null; then
       git apply --whitespace=nowarn "$p"
       git add -A
