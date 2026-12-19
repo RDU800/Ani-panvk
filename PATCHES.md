@@ -1,70 +1,8 @@
 # Applied Patches
 
-**Source:** RDU800/jim-s-panvk-fork @ `f434375`
+**Source:** RDU800/panvk-kirin990 @ `c754a04`
 
 ## Patch Status
 
-- 0100-bifrost-uniform-buffer-range-64k.patch *(skipped)*
-- 0101-push-set-room-for-combined-image-samplers.patch *(skipped)*
-- 0102-nested-map-memory-reuses-mapping.patch
-- 0103-bifrost-rasterization-order-attachment-access.patch
-- 0105v2-bifrost-shader-float16.patch
-- 0107-android-build-release-optimization.patch
-- 0108-bifrost-max-image-dimension-16k.patch *(skipped)*
-- 0109-panvk-log-shader-compile-and-cache-stats.patch
-- 0110-panvk-log-batch-and-barrier-stats.patch *(skipped)*
-- 0112-panvk-log-emulated-bc-image-formats.patch
-- 0113-panvk-send-diagnostics-to-emulator-log.patch *(skipped)*
-- 0114-panvk-log-disk-cache-state.patch
-- 0115-panvk-log-shader-serialize-count.patch
-- 0116-panvk-log-cache-identity.patch
-- 0117-bifrost-match-arm-allocation-and-layer-limits.patch *(skipped)*
-- 0118-bifrost-primitives-generated-query.patch
-- 0119-bifrost-subgroup-uniform-control-flow.patch
-- 0121-panvk-log-gpu-busy-and-latency.patch *(skipped)*
-- 0122-panvk-cap-disk-shader-cache-size.patch
-- 0123-panvk-log-framebuffer-configurations.patch
-- 0124-bifrost-smaller-tile-for-wide-render-targets-experiment.patch
-- 0125-bifrost-defer-occlusion-query-availability.patch
-- 0126-panvk-tessellation-max-level-16.patch
-- 0127-panvk-log-job-types-and-command-pool-use.patch *(skipped)*
-- 0128-panvk-log-kbase-fault-summary.patch *(skipped)*
-- 0130-bifrost-descriptor-indexing-update-after-bind.patch *(skipped)*
-- 0131-bifrost-reuse-descriptor-tables-of-bindless-shaders.patch
-- 0132-panvk-probe-failed-job-pointers.patch *(skipped)*
-- 0133-bifrost-experiment-cpu-copy-for-update-after-bind.patch *(skipped)*
-- 0134-panvk-jm-vertex-shader-image-attribute-index.patch
-- 0135-panvk-log-failed-job-once-per-shape.patch *(skipped)*
-- 0137-panvk-limit-kbase-fault-job-dump.patch *(skipped)*
-- 0138-panvk-log-jobs-by-cause.patch *(skipped)*
-- 0139-bifrost-cpu-copy-checks-only-sets-it-reads.patch *(skipped)*
-- 0140-panvk-log-indirect-dispatch-sizes.patch *(skipped)*
-- 0142-kbase-mem-import-32-byte-layout.patch *(skipped)*
-- 0144-panvk-jm-permon-on-every-v7-atom.patch
-- 0145-panvk-log-cpu-time-in-driver.patch *(skipped)*
-- 0146-bifrost-cpu-copy-texture-runs-with-memcpy.patch *(skipped)*
-- 0147-bifrost-share-the-texture-table-between-draws.patch *(skipped)*
-- 0148-panvk-log-texture-table-reuse.patch *(skipped)*
-- 0149-panvk-log-compute-shader-requirements.patch
-- 0151-panvk-log-device-in-fault-lines.patch *(skipped)*
-- 0152-bifrost-refresh-update-after-bind-copies-at-submit.patch *(skipped)*
-- 0153-bifrost-precompute-copy-map-summary.patch *(skipped)*
-- 0154-bifrost-share-sampler-and-small-tables.patch *(skipped)*
-- 0155-bifrost-read-bindless-set-in-place.patch
-- 0156v2-panvk-split-command-pool-bytes-by-pool.patch *(skipped)*
-- 0157-bifrost-log-direct-set-decisions.patch
-- 0159-panvk-jm-vertex-pulling-indexed-draws.patch
-- 0160-bifrost-log-texture-and-sampler-set-layouts.patch
-- 0161-panvk-jm-log-indexed-draw-paths.patch *(skipped)*
-- 0162-bifrost-direct-tables-per-table.patch
-- 0163-panvk-jm-log-gpu-index-search-draws.patch
-- 0166-panvk-jm-draw-helper-restart-strips-without-bias.patch
-- 0167-kbase-gpu-timestamp-26mhz-on-mediatek.patch
-- 0171-panvk-log-more-cpu-time-per-entry-point.patch *(skipped)*
-- 0172-panvk-jm-gpu-index-search-from-2048-vertices.patch
-- 0173-panvk-jm-drop-tessellated-draws-that-overflow-the-heap.patch
-- 0174-bifrost-lower-64-bit-atomics-to-cmpxchg-loops.patch
-- 0175-panvk-expose-int64-atomics-on-bifrost.patch
-- 0176-panvk-no-desc-sharing-switch.patch *(skipped)*
-- 0177-panvk-no-desc-sharing-by-kind.patch *(skipped)*
-- 0178-panvk-jm-audit-tiny-indexed-draws.patch *(skipped)*
+
+**Summary:** 0 applied, 0 skipped
