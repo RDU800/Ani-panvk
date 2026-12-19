@@ -2,6 +2,11 @@ name: Build ani-panvk (Bifrost v7 - NDK r30)
 
 on:
   workflow_dispatch:
+    inputs:
+      only_patch:
+        description: 'Build with only this file from patches-ani/ (name, empty = all of them)'
+        required: false
+        default: ''
   push:
     branches: [main]
     paths-ignore:
@@ -10,9 +15,17 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      # bindgen and clang must be LLVM 21 (Ubuntu's default is 18: it broke the first build).
+      LIBCLANG_PATH: /usr/lib/llvm-21/lib
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,7 +37,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ca-certificates gnupg lsb-release software-properties-common wget \
             pkg-config ninja-build python3-pip python3-mako python3-yaml python3-ply \
-            glslang-tools zip unzip curl git bison flex \
+            glslang-tools zip unzip curl git bison flex cmake xxd \
             spirv-tools spirv-headers \
             libexpat1-dev zlib1g-dev libelf-dev libdrm-dev
 
@@ -35,6 +48,9 @@ jobs:
           sudo apt-get install -y \
             llvm-21-dev clang-21 libclang-21-dev libclang-cpp21-dev \
             libclc-21-dev
+
+          # LLVM 21 first in PATH for every later step.
+          echo "/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
 
           sudo apt-get remove -y meson || true
           python3 -m pip install --break-system-packages --upgrade "meson>=1.7.0" packaging mako
@@ -63,75 +79,52 @@ jobs:
 
       - name: Install bindgen-cli
         run: |
-          export LIBCLANG_PATH="$(llvm-config-21 --libdir)"
           cargo install --locked bindgen-cli
           bindgen --version
 
       - name: Install Android NDK r30
         run: |
-          if [ -f sources.lock ]; then
-            source sources.lock
-          fi
           curl -fsSL "https://dl.google.com/android/repository/android-ndk-r30-linux.zip" -o /tmp/ndk.zip
-          unzip -q /tmp/ndk.zip -d /opt/ndk
+          sudo mkdir -p /opt/ndk
+          sudo unzip -q /tmp/ndk.zip -d /opt/ndk
           NDK_DIR="/opt/ndk/android-ndk-r30"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
 
-      - name: Fetch mali-panvk source
+      # soulexit's patch series (our fork). scripts/ani-build.sh makes the Mesa tree from it.
+      - name: Fetch panvk source
         uses: actions/checkout@v4
         with:
           repository: RDU800/panvk-kirin990
           ref: main
           path: build/src
 
-      - name: Apply patches
+      # Our patches: put .patch files (plain git diff) in patches-ani/ in this repo.
+      # ani-build.sh applies them one by one; one that does not apply is skipped and listed.
+      - name: Build Ani-panvk
+        env:
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
+          ANI_ONLY: ${{ github.event.inputs.only_patch }}
+        run: sh scripts/ani-build.sh "${{ runner.temp }}/ani-work" "${{ github.run_number }}"
+
+      - name: Write PATCHES.md
+        if: success()
         run: |
           BASE_SHA=$(git -C build/src rev-parse --short HEAD 2>/dev/null || echo "unknown")
-          VERSION_STR=$(cat build/src/VERSION 2>/dev/null || echo "unknown")
-          OUT_MD="$GITHUB_WORKSPACE/PATCHES.md"
-          PATCH_DIR="$GITHUB_WORKSPACE/patches-ani"
-
-          echo "mali-panvk $VERSION_STR @ $BASE_SHA"
           {
             printf "# Applied Patches\n\n"
             printf "**Source:** RDU800/panvk-kirin990 @ \`%s\`\n\n" "$BASE_SHA"
             printf "## Patch Status\n\n"
-          } > "$OUT_MD"
-
-          applied=0
-          skipped=()
-
-          if [ -d "$PATCH_DIR" ]; then
-            for p in "$PATCH_DIR"/*.patch; do
-              [ -e "$p" ] || continue
-              base=$(basename "$p")
-              echo ">>> $p"
-              if git -C build/src apply --3way --whitespace=nowarn "$p"; then
-                git -C build/src add -A
-                printf -- "- %s\n" "$base" >> "$OUT_MD"
-                applied=$((applied + 1))
-              else
-                echo ">>> SKIPPED: $base"
-                git -C build/src reset --hard HEAD
-                git -C build/src clean -fd
-                printf -- "- %s *(skipped)*\n" "$base" >> "$OUT_MD"
-                skipped+=("$base")
-              fi
-            done
-          fi
-
-          printf "\n**Summary:** %d applied, %d skipped\n" "$applied" "${#skipped[@]}" >> "$OUT_MD"
-
-      - name: Build Ani-panvk
-        env:
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_HOME }}
-          ANI_PATCHES_DIR: /nonexistent
-        run: sh scripts/ani-build.sh "${{ runner.temp }}/ani-work" "${{ github.run_number }}"
+            sed -e 's/^applied  \(.*\)$/- \1/' \
+                -e 's/^SKIPPED  \(.*\) (does not apply.*$/- \1 *(skipped)*/' \
+                -e '/^ani patches:/d' \
+                "${{ runner.temp }}/ani-work/ani-patch-report.txt"
+            printf "\n**Summary:** %s\n" "$(grep '^ani patches:' "${{ runner.temp }}/ani-work/ani-patch-report.txt" | sed 's/^ani patches: //')"
+          } > PATCHES.md
 
       - name: Update front-page PATCHES.md
+        if: success()
         run: |
-          cd "$GITHUB_WORKSPACE"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add PATCHES.md
@@ -145,13 +138,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: review
+          name: review-${{ github.run_number }}
           path: |
             ${{ runner.temp }}/ani-work/dist/ani-review-tree.tar.gz
             ${{ runner.temp }}/ani-work/ani-patch-report.txt
           if-no-files-found: ignore
 
       - name: Upload release artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ani-panvk-build-${{ github.run_number }}
@@ -166,4 +160,3 @@ jobs:
           files: |
             dist/*.zip
             PATCHES.md
-            
