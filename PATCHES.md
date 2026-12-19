@@ -4,5 +4,7 @@
 
 ## Patch Status
 
+- 0100-panvk-log-present-timing.patch
+- 0101-panvk-gpu-profile-on-by-default.patch
 
-**Summary:** 0 applied, 0 skipped
+**Summary:** 2 applied, 0 skipped
