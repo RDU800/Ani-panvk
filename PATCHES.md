@@ -9,8 +9,8 @@
 - 0103-panvk-device-name-g52.patch
 - 0104-panvk-log-cpu-time-and-set-layouts.patch
 - 0105-panvk-log-shader-stats.patch
-- 0106-panvk-gpu-timestamps-on-by-default.patch
 - 0107-panvk-nested-map-reuses-mapping.patch
 - 0108-panvk-log-gpu-gaps-between-chains.patch
+- 0109-panvk-log-atoms-by-count.patch
 
 **Summary:** 8 applied, 0 skipped
