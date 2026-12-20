@@ -11,5 +11,6 @@
 - 0105-panvk-log-shader-stats.patch
 - 0106-panvk-gpu-timestamps-on-by-default.patch
 - 0107-panvk-nested-map-reuses-mapping.patch
+- 0108-panvk-log-gpu-gaps-between-chains.patch
 
-**Summary:** 7 applied, 0 skipped
+**Summary:** 8 applied, 0 skipped
