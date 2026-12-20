@@ -12,5 +12,6 @@
 - 0107-panvk-nested-map-reuses-mapping.patch
 - 0108-panvk-log-gpu-gaps-between-chains.patch
 - 0109-panvk-log-atoms-by-count.patch
+- 0110-panvk-log-batch-opener-entry.patch
 
-**Summary:** 8 applied, 0 skipped
+**Summary:** 9 applied, 0 skipped
