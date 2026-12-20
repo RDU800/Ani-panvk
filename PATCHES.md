@@ -15,6 +15,6 @@
 - 0110-panvk-log-batch-opener-entry.patch
 - 0111-panvk-log-more-entry-points.patch
 - 0112-panvk-log-barrier-masks.patch
-- 0113-panvk-cheap-timestamps.patch
+- 0114-panvk-defer-timestamps.patch
 
 **Summary:** 12 applied, 0 skipped
