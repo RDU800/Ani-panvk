@@ -1,0 +1,15 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 241fe04..9684baa 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -343,8 +343,9 @@ panvk_per_arch(gts_on)(void)
+ {
+    static int v = -1;
+    if (v < 0) {
++      /* ani 0106: on unless PANVK_GPU_TS=0 (apps cannot set it). */
+       const char *e = getenv("PANVK_GPU_TS");
+-      v = e && e[0] == '1';
++      v = !(e && e[0] == '0');
+    }
+    return v;
+ }

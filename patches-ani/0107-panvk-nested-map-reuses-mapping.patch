@@ -1,0 +1,53 @@
+diff --git a/src/panfrost/vulkan/panvk_device_memory.c b/src/panfrost/vulkan/panvk_device_memory.c
+index 33d9624..df14f61 100644
+--- a/src/panfrost/vulkan/panvk_device_memory.c
++++ b/src/panfrost/vulkan/panvk_device_memory.c
+@@ -403,9 +403,16 @@ panvk_MapMemory2KHR(VkDevice _device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
+     *
+     *    "memory must not be currently host mapped"
+     */
+-   if (mem->addr.host)
+-      return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
+-                          "Memory object already mapped.");
++   if (mem->addr.host) {
++      /* ani 0107: give a nested map the mapping that exists, and count it,
++       * so the matching unmap keeps the mapping until the last one. */
++      if (pMemoryMapInfo->flags & VK_MEMORY_MAP_PLACED_BIT_EXT)
++         return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
++                             "Memory object already mapped.");
++      mem->nested_maps++;
++      *ppData = (char *)mem->addr.host + offset;
++      return VK_SUCCESS;
++   }
+ 
+    void *host_addr = NULL;
+    int map_flags = MAP_SHARED;
+@@ -441,6 +448,12 @@ panvk_UnmapMemory2KHR(VkDevice _device,
+    VK_FROM_HANDLE(panvk_device, device, _device);
+    VK_FROM_HANDLE(panvk_device_memory, mem, pMemoryUnmapInfo->memory);
+ 
++   /* ani 0107: an unmap that matches a nested map leaves the mapping. */
++   if (mem->nested_maps) {
++      mem->nested_maps--;
++      return VK_SUCCESS;
++   }
++
+    if (pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) {
+       void *reserved =
+          os_mmap(mem->addr.host, pan_kmod_bo_size(mem->bo), PROT_NONE,
+diff --git a/src/panfrost/vulkan/panvk_device_memory.h b/src/panfrost/vulkan/panvk_device_memory.h
+index ed3e19d..ddd614e 100644
+--- a/src/panfrost/vulkan/panvk_device_memory.h
++++ b/src/panfrost/vulkan/panvk_device_memory.h
+@@ -29,6 +29,11 @@ struct panvk_device_memory {
+    /* The driver's own read mapping, for memory the application has not
+     * mapped (panvk_device_memory_cpu_ptr()). */
+    void *drv_host;
++
++   /* ani 0107: nested vkMapMemory calls on memory that is already mapped
++    * (not allowed, but DXVK, Wine and Winlator do it): how many extra maps
++    * of the existing mapping are open. */
++   uint32_t nested_maps;
+ };
+ 
+ /* A CPU pointer to the memory: the application's mapping, or a mapping of

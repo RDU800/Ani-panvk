@@ -1,0 +1,73 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index f07b297..384ff4b 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -4245,28 +4245,52 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
+                    (unsigned)util_dynarray_num_elements(&binary, uint8_t));
+    }
+ 
+-   /* GPU profile: shaders that need stack memory (spills, local arrays) or
+-    * more than 32 registers (half the threads per core on Bifrost). */
+-   if (shader->info.tls_size || shader->info.work_reg_count > 32) {
++   /* ani 0105: GPU profile, one line a shader (the first 1500, and every one
++    * that needs stack memory or more than 32 registers, which halves the
++    * threads per core on Bifrost).  The hash is the one printed as fs=/cs= in
++    * the job lines, so a heavy job can be matched to its shader.
++    */
++   {
+       static int gprof = -1;
++      static uint32_t logged;
+       if (gprof < 0) {
+          const char *e = getenv("PANVK_GPU_PROF");
+-         gprof = e && e[0] == '1';
++         gprof = !(e && e[0] == '0');
+       }
+-      if (gprof) {
+-         const uint8_t *h = nir->info.source_blake3;
+-         mesa_logi("GPROF shader %s src %02x%02x%02x%02x%02x%02x: stack %u B/thread, "
+-                   "%u regs%s, %u B code",
+-                   _mesa_shader_stage_to_abbrev(nir->info.stage), h[0], h[1],
+-                   h[2], h[3], h[4], h[5], shader->info.tls_size,
+-                   shader->info.work_reg_count,
++      const bool heavy =
++         shader->info.tls_size || shader->info.work_reg_count > 32;
++      const bool room = p_atomic_inc_return(&logged) <= 1500;
++      if (gprof && (heavy || room)) {
++         const unsigned code_B =
++            (unsigned)util_dynarray_num_elements(&binary, uint8_t);
+ #if PAN_ARCH < 9
+-                   nir->info.stage == MESA_SHADER_VERTEX && shader->info.vs.idvs
+-                      ? " idvs" : "",
+-#else
+-                   "",
++         if (shader->info.stats.isa == PAN_STAT_BIFROST) {
++            const struct bifrost_stats *bs = &shader->info.stats.bifrost;
++            mesa_logi("GPROF shader %s %08x%s: %u instrs, %u tuples, %u "
++                      "clauses, arith %.0f tex %.0f varying %.0f ldst %.0f, "
++                      "%u work regs (%u used), %u threads, %u uniforms, "
++                      "spills %u fills %u loops %u, stack %u B/thread, %u B code",
++                      _mesa_shader_stage_to_abbrev(nir->info.stage),
++                      shader->diag_src_hash,
++                      nir->info.stage == MESA_SHADER_VERTEX &&
++                            shader->info.vs.idvs ? " idvs" : "",
++                      (unsigned)bs->instrs, (unsigned)bs->tuples,
++                      (unsigned)bs->clauses, (double)bs->arith, (double)bs->t,
++                      (double)bs->v, (double)bs->ldst,
++                      shader->info.work_reg_count,
++                      (unsigned)bs->registers_used, (unsigned)bs->threads,
++                      (unsigned)bs->uniforms_used, (unsigned)bs->spills,
++                      (unsigned)bs->fills, (unsigned)bs->loops,
++                      shader->info.tls_size, code_B);
++         } else
+ #endif
+-                   (unsigned)util_dynarray_num_elements(&binary, uint8_t));
++         {
++            mesa_logi("GPROF shader %s %08x: %u work regs, stack %u B/thread, "
++                      "%u B code",
++                      _mesa_shader_stage_to_abbrev(nir->info.stage),
++                      shader->diag_src_hash, shader->info.work_reg_count,
++                      shader->info.tls_size, code_B);
++         }
+       }
+    }
+ 
