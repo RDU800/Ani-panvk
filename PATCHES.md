@@ -13,5 +13,7 @@
 - 0108-panvk-log-gpu-gaps-between-chains.patch
 - 0109-panvk-log-atoms-by-count.patch
 - 0110-panvk-log-batch-opener-entry.patch
+- 0111-panvk-log-more-entry-points.patch
+- 0112-panvk-log-barrier-masks.patch
 
-**Summary:** 9 applied, 0 skipped
+**Summary:** 11 applied, 0 skipped
