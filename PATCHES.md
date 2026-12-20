@@ -8,5 +8,8 @@
 - 0101-panvk-gpu-profile-on-by-default.patch
 - 0103-panvk-device-name-g52.patch
 - 0104-panvk-log-cpu-time-and-set-layouts.patch
+- 0105-panvk-log-shader-stats.patch
+- 0106-panvk-gpu-timestamps-on-by-default.patch
+- 0107-panvk-nested-map-reuses-mapping.patch
 
-**Summary:** 4 applied, 0 skipped
+**Summary:** 7 applied, 0 skipped
