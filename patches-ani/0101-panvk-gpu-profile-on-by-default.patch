@@ -1,0 +1,41 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 00ab3da..f3a04c4 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -339,8 +339,9 @@ panvk_gprof_on(void)
+ {
+    static int on = -1;
+    if (on < 0) {
++      /* On unless PANVK_GPU_PROF=0 (apps cannot set it, so it is on by default). */
+       const char *e = getenv("PANVK_GPU_PROF");
+-      on = e && e[0] == '1';
++      on = !(e && e[0] == '0');
+    }
+    return on;
+ }
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index d69cf7a..86e9bfb 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -1057,7 +1057,7 @@ kbase_cpu_sync_wait_many(struct vk_device *device,
+    static int sites = -1;
+    if (sites < 0) {
+       const char *e = getenv("PANVK_GPU_PROF");
+-      sites = e && e[0] == '1';
++      sites = !(e && e[0] == '0');
+    }
+    if (sites)
+       wait_site_note(dt);
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index f07b297..dce4ba4 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -4236,7 +4236,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
+       static int gprof_c = -1;
+       if (gprof_c < 0) {
+          const char *e = getenv("PANVK_GPU_PROF");
+-         gprof_c = e && e[0] == '1';
++         gprof_c = !(e && e[0] == '0');
+       }
+       const double ms = (os_time_get_nano() - compile_start) / 1e6;
+       if (gprof_c && ms > 5.0)

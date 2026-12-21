@@ -1,0 +1,52 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 19cb3d5..218e03e 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -515,6 +515,47 @@ panvk_gprof_report_locked(uint64_t now)
+       panvk_gprof_gap_ns = panvk_gprof_gap_n = panvk_gprof_gap_max_ns =
+          panvk_gprof_gap_big = 0;
+    }
++   {
++      /* ani 0109: how many atoms there are, and of what kind.  The list
++       * above is sorted by time, which hides the many small ones. */
++      uint64_t total = 0, vtc_n = 0, frag_n = 0, no_draw = 0, few_draw = 0;
++      for (unsigned i = 0; i < panvk_gprof_nkinds; i++) {
++         const struct panvk_gprof_kind *k = &panvk_gprof_kinds[i];
++         if (!k->count)
++            continue;
++         total += k->count;
++         if (!strncmp(k->sig, "frag", 4))
++            frag_n += k->count;
++         else
++            vtc_n += k->count;
++         const uint64_t per_job = k->draws / k->count;
++         no_draw += per_job == 0 ? k->count : 0;
++         few_draw += per_job >= 1 && per_job <= 3 ? k->count : 0;
++      }
++      if (total) {
++         mesa_logi("GPROF atoms/s: %.0f (vertex/tiler %.0f, fragment %.0f); "
++                   "with 0 draws %.0f, with 1-3 draws %.0f; %u kinds",
++                   total / secs, vtc_n / secs, frag_n / secs, no_draw / secs,
++                   few_draw / secs, panvk_gprof_nkinds);
++         static bool used[1024];
++         memset(used, 0, sizeof(used));
++         for (unsigned r = 0; r < 10; r++) {
++            int best = -1;
++            for (unsigned i = 0; i < panvk_gprof_nkinds && i < 1024; i++)
++               if (!used[i] && panvk_gprof_kinds[i].count &&
++                   (best < 0 ||
++                    panvk_gprof_kinds[i].count > panvk_gprof_kinds[best].count))
++                  best = i;
++            if (best < 0)
++               break;
++            used[best] = true;
++            const struct panvk_gprof_kind *k = &panvk_gprof_kinds[best];
++            mesa_logi("GPROF   by count %6.0f/s avg draws %llu  %s",
++                      k->count / secs,
++                      (unsigned long long)(k->draws / k->count), k->sig);
++         }
++      }
++   }
+    for (unsigned i = 0; i < panvk_gprof_nkinds; i++)
+       panvk_gprof_kinds[i].ns = panvk_gprof_kinds[i].count =
+          panvk_gprof_kinds[i].draws = panvk_gprof_kinds[i].jobs =

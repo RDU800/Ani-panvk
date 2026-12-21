@@ -1,0 +1,107 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index b56947d..23c164f 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -114,6 +114,9 @@ struct panvk_batch {
+       /* SPIR-V hash of the first draw's fragment shader (GPU profile). */
+       uint32_t fs_hash;
+       uintptr_t opener; /* return address of cmd_open_batch's caller */
++      /* ani 0110: the entry point (panvk_cpu_prof.h, id + 1) that was running
++       * when the batch was opened, 0 = none. */
++      unsigned entry;
+       int precomp; /* last precompiled kernel, -1 = none */
+       uint32_t precomp_n;
+       bool indirect;
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index caf8575..c92f0e1 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -797,6 +797,7 @@ panvk_per_arch(cmd_open_batch)(struct panvk_cmd_buffer *cmdbuf)
+       cmdbuf->cur_batch->vtc_jc.idvs_no_tiler_dep = idvs_overlap;
+    }
+    cmdbuf->cur_batch->diag.opener = (uintptr_t)__builtin_return_address(0);
++   cmdbuf->cur_batch->diag.entry = panvk_cpu_prof_cur;
+    cmdbuf->cur_batch->diag.precomp = -1;
+    cmdbuf->cur_batch->after_frag = cmdbuf->next_batch_after_frag;
+    cmdbuf->next_batch_after_frag = false;
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index d2d9be5..d9d44ac 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -654,7 +654,7 @@ panvk_gprof_submit(uint64_t atom, const char *kind,
+       op -= (uintptr_t)dli.dli_fbase;
+    snprintf(sig, sizeof(sig),
+             "%s op=%lx pc=%d/%u fb=%ux%u rp=%ux%u s%u c%u z%u ld%x/%u%s%s%s "
+-            "cs=%08x wg=%ux%ux%u l=%ux%u fs=%08x",
++            "cs=%08x wg=%ux%ux%u l=%ux%u fs=%08x in=%u af=%u",
+             kind, (unsigned long)op, batch->diag.precomp,
+             batch->diag.precomp_n, batch->diag.fb_w, batch->diag.fb_h,
+             batch->diag.rp_w, batch->diag.rp_h, batch->diag.rp_samples,
+@@ -664,7 +664,8 @@ panvk_gprof_submit(uint64_t atom, const char *kind,
+             batch->diag.xfb ? " xfb" : "",
+             batch->diag.dispatches ? batch->diag.cs_hash : 0,
+             batch->diag.wg[0], batch->diag.wg[1], batch->diag.wg[2],
+-            batch->diag.local[0], batch->diag.local[1], batch->diag.fs_hash);
++            batch->diag.local[0], batch->diag.local[1], batch->diag.fs_hash,
++            batch->diag.entry, batch->after_frag ? 1u : 0u);
+    simple_mtx_lock(&panvk_gprof_lock);
+    int k = -1;
+    for (unsigned i = 0; i < panvk_gprof_nkinds; i++)
+diff --git a/src/panfrost/vulkan/panvk_cpu_prof.h b/src/panfrost/vulkan/panvk_cpu_prof.h
+index 9cfa2f3..3ac3744 100644
+--- a/src/panfrost/vulkan/panvk_cpu_prof.h
++++ b/src/panfrost/vulkan/panvk_cpu_prof.h
+@@ -29,14 +29,27 @@ enum panvk_cpu_prof_id {
+    PANVK_CPU_PROF_COUNT,
+ };
+ 
++/* The entry point this thread is inside of (id + 1), 0 = none. */
++extern __thread unsigned panvk_cpu_prof_cur;
++
+ struct panvk_cpu_prof_scope {
+    int64_t t0;
+-   unsigned id;
++   unsigned id, prev;
+ };
+ 
++static inline struct panvk_cpu_prof_scope
++panvk_cpu_prof_scope_begin(unsigned id)
++{
++   struct panvk_cpu_prof_scope s = {os_time_get_nano(), id,
++                                    panvk_cpu_prof_cur};
++   panvk_cpu_prof_cur = id + 1;
++   return s;
++}
++
+ static inline void
+ panvk_cpu_prof_scope_end(struct panvk_cpu_prof_scope *s)
+ {
++   panvk_cpu_prof_cur = s->prev;
+    p_atomic_add(&panvk_mem_stats.cpu_ns[s->id],
+                 (uint64_t)(os_time_get_nano() - s->t0));
+    p_atomic_inc(&panvk_mem_stats.cpu_n[s->id]);
+@@ -44,7 +57,7 @@ panvk_cpu_prof_scope_end(struct panvk_cpu_prof_scope *s)
+ 
+ #define PANVK_CPU_PROF(what)                                                   \
+    struct panvk_cpu_prof_scope panvk_cpu_prof_scope                            \
+-      __attribute__((cleanup(panvk_cpu_prof_scope_end))) = {                   \
+-      os_time_get_nano(), PANVK_CPU_##what}
++      __attribute__((cleanup(panvk_cpu_prof_scope_end))) =                     \
++      panvk_cpu_prof_scope_begin(PANVK_CPU_##what)
+ 
+ #endif
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 89d957a..00af6d6 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -27,6 +27,10 @@
+ #include "util/os_misc.h"
+ #include "util/os_time.h"
+ #include "util/u_atomic.h"
++#include "panvk_cpu_prof.h"
++
++/* ani 0110: see panvk_cpu_prof.h. */
++__thread unsigned panvk_cpu_prof_cur;
+ #include "git_sha1.h"
+ 
+ #include "vk_android.h"

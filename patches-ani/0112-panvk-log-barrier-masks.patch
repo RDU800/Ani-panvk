@@ -1,0 +1,116 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index c92f0e1..1cc1838 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -12,6 +12,7 @@
+ #include "../../lib/pan_trace_gate.h"
+ #include "genxml/gen_macros.h"
+ 
++#include "util/simple_mtx.h"
+ #include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+@@ -959,6 +960,92 @@ panvk_dependency_is_tile_local(const VkDependencyInfo *d)
+    return true;
+ }
+ 
++/* ani 0112: which barriers there are.  Every 5 s the most frequent
++ * stage/access combinations, and whether they made the next batch wait for
++ * the fragment job (after_frag), which stops the overlap of batches. */
++struct panvk_barrier_row {
++   uint64_t src, dst, sacc, dacc;
++   uint32_t n, frag, open;
++};
++
++static void
++panvk_barrier_note(const VkDependencyInfo *dep, bool needs_frag_done,
++                   bool batch_open)
++{
++   static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
++   static struct panvk_barrier_row rows[64];
++   static unsigned nrows;
++   static uint64_t window_start, total, total_frag;
++
++   uint64_t src = 0, dst = 0, sacc = 0, dacc = 0;
++   for (uint32_t i = 0; i < dep->memoryBarrierCount; i++) {
++      src |= dep->pMemoryBarriers[i].srcStageMask;
++      dst |= dep->pMemoryBarriers[i].dstStageMask;
++      sacc |= dep->pMemoryBarriers[i].srcAccessMask;
++      dacc |= dep->pMemoryBarriers[i].dstAccessMask;
++   }
++   for (uint32_t i = 0; i < dep->bufferMemoryBarrierCount; i++) {
++      src |= dep->pBufferMemoryBarriers[i].srcStageMask;
++      dst |= dep->pBufferMemoryBarriers[i].dstStageMask;
++      sacc |= dep->pBufferMemoryBarriers[i].srcAccessMask;
++      dacc |= dep->pBufferMemoryBarriers[i].dstAccessMask;
++   }
++   for (uint32_t i = 0; i < dep->imageMemoryBarrierCount; i++) {
++      src |= dep->pImageMemoryBarriers[i].srcStageMask;
++      dst |= dep->pImageMemoryBarriers[i].dstStageMask;
++      sacc |= dep->pImageMemoryBarriers[i].srcAccessMask;
++      dacc |= dep->pImageMemoryBarriers[i].dstAccessMask;
++   }
++
++   simple_mtx_lock(&lock);
++   const uint64_t now = os_time_get_nano();
++   if (!window_start)
++      window_start = now;
++   struct panvk_barrier_row *row = NULL;
++   for (unsigned i = 0; i < nrows; i++)
++      if (rows[i].src == src && rows[i].dst == dst && rows[i].sacc == sacc &&
++          rows[i].dacc == dacc && !rows[i].frag == !needs_frag_done)
++         row = &rows[i];
++   if (!row && nrows < ARRAY_SIZE(rows)) {
++      row = &rows[nrows++];
++      *row = (struct panvk_barrier_row){.src = src, .dst = dst, .sacc = sacc,
++                                        .dacc = dacc,
++                                        .frag = needs_frag_done};
++   }
++   if (row) {
++      row->n++;
++      row->open += batch_open;
++   }
++   total++;
++   total_frag += needs_frag_done;
++
++   if (now - window_start >= 5000000000ull) {
++      const double secs = (now - window_start) / 1e9;
++      mesa_logi("GPROF barriers/s: %.0f, %.0f make the next batch wait for "
++                "the fragment job; %u kinds",
++                total / secs, total_frag / secs, nrows);
++      for (unsigned r = 0; r < 6; r++) {
++         int best = -1;
++         for (unsigned i = 0; i < nrows; i++)
++            if (rows[i].n && (best < 0 || rows[i].n > rows[best].n))
++               best = i;
++         if (best < 0)
++            break;
++         mesa_logi("GPROF   barrier %6.0f/s wait_frag=%u batch_open=%.0f%% "
++                   "src 0x%" PRIx64 "/0x%" PRIx64 " dst 0x%" PRIx64 "/0x%" PRIx64,
++                   rows[best].n / secs, rows[best].frag,
++                   100.0 * rows[best].open / rows[best].n, rows[best].src,
++                   rows[best].sacc, rows[best].dst, rows[best].dacc);
++         rows[best].n = 0;
++      }
++      memset(rows, 0, sizeof(rows));
++      nrows = 0;
++      total = total_frag = 0;
++      window_start = now;
++   }
++   simple_mtx_unlock(&lock);
++}
++
+ /* Overlap (PANVK_OVERLAP) runs a batch's vertex/tiler chain during the
+  * previous batch's fragment job. A dependency from work that can run in a
+  * fragment job (fragment stages, attachment output, and clears/copies done
+@@ -1093,7 +1180,9 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+       panvk_per_arch(cmd_open_batch)(cmdbuf);
+    }
+ 
+-   if (panvk_dependency_needs_frag_done(pDependencyInfo)) {
++   const bool needs_frag_done = panvk_dependency_needs_frag_done(pDependencyInfo);
++   panvk_barrier_note(pDependencyInfo, needs_frag_done, cmdbuf->cur_batch != NULL);
++   if (needs_frag_done) {
+       if (cmdbuf->cur_batch)
+          cmdbuf->cur_batch->after_frag = true;
+       else

@@ -1,0 +1,205 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+index 3f19707..edeecc3 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_dispatch.c
+@@ -12,6 +12,7 @@
+ #include <stdint.h>
+ #include "genxml/gen_macros.h"
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+@@ -382,6 +383,7 @@ panvk_per_arch(CmdDispatchBase)(VkCommandBuffer commandBuffer,
+                                 uint32_t baseGroupZ, uint32_t groupCountX,
+                                 uint32_t groupCountY, uint32_t groupCountZ)
+ {
++   PANVK_CPU_PROF(DISPATCH);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    if (groupCountX == 0 || groupCountY == 0 || groupCountZ == 0)
+@@ -405,6 +407,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdDispatchIndirect)(VkCommandBuffer commandBuffer,
+                                     VkBuffer _buffer, VkDeviceSize offset)
+ {
++   PANVK_CPU_PROF(DISPATCH);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(panvk_buffer, buffer, _buffer);
+    uint64_t buffer_gpu = panvk_buffer_gpu_ptr(buffer, offset);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_event.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_event.c
+index cc717cf..9f6d00f 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_event.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_event.c
+@@ -9,6 +9,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "panvk_cpu_prof.h"
+ #include "panvk_cmd_buffer.h"
+ #include "panvk_entrypoints.h"
+ #include "panvk_event.h"
+@@ -73,6 +74,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
+                              const VkDependencyInfo *pDependencyInfo)
+ {
++   PANVK_CPU_PROF(EVENT);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(panvk_event, event, _event);
+ 
+@@ -86,6 +88,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
+                                VkPipelineStageFlags2 stageMask)
+ {
++   PANVK_CPU_PROF(EVENT);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(panvk_event, event, _event);
+ 
+@@ -100,6 +103,7 @@ panvk_per_arch(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
+                                uint32_t eventCount, const VkEvent *pEvents,
+                                const VkDependencyInfo *pDependencyInfos)
+ {
++   PANVK_CPU_PROF(EVENT);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
+    assert(eventCount > 0);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+index 81959a1..38fb1de 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+@@ -17,6 +17,7 @@
+ #include "genxml/gen_macros.h"
+ 
+ #include "pan_props.h"
++#include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+ #include "panvk_cmd_buffer.h"
+@@ -156,6 +157,7 @@ panvk_per_arch(CmdResetQueryPool)(VkCommandBuffer commandBuffer,
+                                   VkQueryPool queryPool, uint32_t firstQuery,
+                                   uint32_t queryCount)
+ {
++   PANVK_CPU_PROF(QUERY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+ 
+@@ -170,6 +172,7 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
+                                    VkPipelineStageFlags2 stage,
+                                    VkQueryPool queryPool, uint32_t query)
+ {
++   PANVK_CPU_PROF(QUERY);
+    UNUSED VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+    UNUSED VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+ 
+@@ -274,6 +277,7 @@ panvk_per_arch(CmdBeginQueryIndexedEXT)(VkCommandBuffer commandBuffer,
+                                         VkQueryControlFlags flags,
+                                         uint32_t index)
+ {
++   PANVK_CPU_PROF(QUERY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+ 
+@@ -377,6 +381,7 @@ panvk_per_arch(CmdEndQueryIndexedEXT)(VkCommandBuffer commandBuffer,
+                                       VkQueryPool queryPool, uint32_t query,
+                                       uint32_t index)
+ {
++   PANVK_CPU_PROF(QUERY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+ 
+@@ -543,6 +548,7 @@ panvk_per_arch(CmdCopyQueryPoolResults)(
+    uint32_t queryCount, VkBuffer dstBuffer, VkDeviceSize dstOffset,
+    VkDeviceSize stride, VkQueryResultFlags flags)
+ {
++   PANVK_CPU_PROF(QUERY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
+    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+    VK_FROM_HANDLE(panvk_buffer, dst_buffer, dstBuffer);
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index d9d44ac..b11956b 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -469,7 +469,8 @@ panvk_gprof_report_locked(uint64_t now)
+             "draw", "bind vertex/index buffers", "bind descriptor sets",
+             "push descriptor set", "push constants", "begin rendering",
+             "end rendering", "pipeline barrier", "image copy/blit/clear",
+-            "end command buffer"};
++            "end command buffer", "query", "dispatch", "event",
++            "buffer copy/fill/update, image clear"};
+          char line[512];
+          int len = snprintf(line, sizeof(line), "GPROF cpu time in entry points:");
+          double cpu_total_ms = 0;
+diff --git a/src/panfrost/vulkan/panvk_cpu_prof.h b/src/panfrost/vulkan/panvk_cpu_prof.h
+index 3ac3744..29e403b 100644
+--- a/src/panfrost/vulkan/panvk_cpu_prof.h
++++ b/src/panfrost/vulkan/panvk_cpu_prof.h
+@@ -26,6 +26,10 @@ enum panvk_cpu_prof_id {
+    PANVK_CPU_BARRIER,    /* vkCmdPipelineBarrier2 */
+    PANVK_CPU_META,       /* image copies, blits, resolves, attachment clears */
+    PANVK_CPU_END_CMD,    /* vkEndCommandBuffer */
++   PANVK_CPU_QUERY,      /* query reset, begin, end, timestamp, results copy */
++   PANVK_CPU_DISPATCH,   /* vkCmdDispatch */
++   PANVK_CPU_EVENT,      /* vkCmdSetEvent2, ResetEvent2, WaitEvents2 */
++   PANVK_CPU_BUFCOPY,    /* buffer copy/fill/update, image clear */
+    PANVK_CPU_PROF_COUNT,
+ };
+ 
+diff --git a/src/panfrost/vulkan/panvk_vX_cmd_meta.c b/src/panfrost/vulkan/panvk_vX_cmd_meta.c
+index b24599f..6b197e9 100644
+--- a/src/panfrost/vulkan/panvk_vX_cmd_meta.c
++++ b/src/panfrost/vulkan/panvk_vX_cmd_meta.c
+@@ -391,6 +391,7 @@ panvk_per_arch(CmdClearDepthStencilImage)(
+    const VkClearDepthStencilValue *pDepthStencil, uint32_t rangeCount,
+    const VkImageSubresourceRange *pRanges)
+ {
++   PANVK_CPU_PROF(BUFCOPY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(panvk_image, img, image);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+@@ -410,6 +411,7 @@ panvk_per_arch(CmdClearColorImage)(VkCommandBuffer commandBuffer, VkImage image,
+                                    uint32_t rangeCount,
+                                    const VkImageSubresourceRange *pRanges)
+ {
++   PANVK_CPU_PROF(BUFCOPY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(panvk_image, img, image);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+@@ -431,6 +433,7 @@ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdCopyMemoryKHR)(VkCommandBuffer commandBuffer,
+                                  const VkCopyDeviceMemoryInfoKHR* pCopyMemoryInfo)
+ {
++   PANVK_CPU_PROF(BUFCOPY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_compute_save_ctx save = {0};
+@@ -1791,6 +1794,7 @@ panvk_per_arch(CmdCopyMemoryToImageKHR)(
+    VkCommandBuffer commandBuffer,
+    const VkCopyDeviceMemoryImageInfoKHR* pCopyMemoryInfo)
+ {
++   PANVK_CPU_PROF(BUFCOPY);
+    VK_FROM_HANDLE(panvk_image, bc_img, pCopyMemoryInfo->image);
+    const VkDeviceMemoryImageCopyKHR *r0 = &pCopyMemoryInfo->pRegions[0];
+ 
+@@ -2159,6 +2163,7 @@ panvk_per_arch(CmdCopyImageToMemoryKHR)(
+    VkCommandBuffer commandBuffer,
+    const VkCopyDeviceMemoryImageInfoKHR* pCopyMemoryInfo)
+ {
++   PANVK_CPU_PROF(BUFCOPY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    VK_FROM_HANDLE(panvk_image, img, pCopyMemoryInfo->image);
+@@ -2188,6 +2193,7 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
+                               VkDeviceSize dstOffset, VkDeviceSize fillSize,
+                               uint32_t data)
+ {
++   PANVK_CPU_PROF(BUFCOPY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    VK_FROM_HANDLE(panvk_buffer, buffer, dstBuffer);
+    struct panvk_physical_device *phys_dev =
+@@ -2240,6 +2246,7 @@ panvk_per_arch(CmdUpdateBuffer)(VkCommandBuffer commandBuffer,
+                                 VkBuffer dstBuffer, VkDeviceSize dstOffset,
+                                 VkDeviceSize dataSize, const void *pData)
+ {
++   PANVK_CPU_PROF(BUFCOPY);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+    struct panvk_cmd_meta_compute_save_ctx save = {0};

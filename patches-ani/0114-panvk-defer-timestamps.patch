@@ -1,0 +1,188 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index 23c164f..5cc615e 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -140,6 +140,8 @@ struct panvk_cmd_event_op {
+    struct panvk_event *event;
+ };
+ 
++struct panvk_query_pool;
++
+ struct panvk_cmd_buffer {
+    struct vk_command_buffer vk;
+ 
+@@ -147,6 +149,16 @@ struct panvk_cmd_buffer {
+     * the previous fragment job (panvk_dependency_needs_frag_done()). */
+    bool next_batch_after_frag;
+ 
++   /* ani 0114: timestamps written while no batch is open wait here and are
++    * written by the vertex/tiler chain of the next batch that opens
++    * (panvk_per_arch(cmd_flush_timestamps)), instead of each getting a
++    * batch of its own. */
++   struct {
++      struct panvk_query_pool *pool;
++      uint32_t query, count;
++   } pending_ts[128];
++   uint32_t pending_ts_n;
++
+    /* GPU profile: the previous render pass, for counting merge
+     * candidates (panvk_mem_stats.rp_merge). */
+    struct {
+@@ -281,6 +293,7 @@ struct panvk_batch *
+    panvk_per_arch(cmd_open_batch)(struct panvk_cmd_buffer *cmdbuf);
+ 
+ void panvk_per_arch(cmd_close_batch)(struct panvk_cmd_buffer *cmdbuf);
++void panvk_per_arch(cmd_flush_timestamps)(struct panvk_cmd_buffer *cmdbuf);
+ 
+ #if PAN_ARCH <= 9
+ void panvk_per_arch(cmd_cond_render_begin)(struct panvk_cmd_buffer *cmdbuf,
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 1cc1838..03600b2 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -827,6 +827,9 @@ panvk_per_arch(cmd_open_batch)(struct panvk_cmd_buffer *cmdbuf)
+    if (to_panvk_device(cmdbuf->vk.base.device)->indirect_varying_buffer2)
+       cmdbuf->state.gfx.vs.indirect_varying_bufs_infos = 0;
+ #endif
++   /* ani 0114: timestamps that waited for a batch. */
++   if (cmdbuf->pending_ts_n)
++      panvk_per_arch(cmd_flush_timestamps)(cmdbuf);
+    assert(cmdbuf->cur_batch);
+    return cmdbuf->cur_batch;
+ }
+@@ -874,6 +877,10 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
+    PANVK_CPU_PROF(END_CMD);
+    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+ 
++   /* ani 0114: write the timestamps that still wait for a batch. */
++   if (cmdbuf->pending_ts_n && !cmdbuf->cur_batch)
++      panvk_per_arch(cmd_open_batch)(cmdbuf);
++
+    panvk_per_arch(cmd_close_batch)(cmdbuf);
+ 
+    panvk_pool_flush_maps(&cmdbuf->desc_pool);
+@@ -1205,6 +1212,7 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
+       container_of(vk_cmdbuf, struct panvk_cmd_buffer, vk);
+ 
+    vk_command_buffer_reset(&cmdbuf->vk);
++   cmdbuf->pending_ts_n = 0;
+    cmdbuf->next_batch_after_frag = false;
+ 
+    list_for_each_entry_safe(struct panvk_batch, batch, &cmdbuf->batches, node) {
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+index 38fb1de..f21f6b9 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_query.c
+@@ -152,6 +152,43 @@ panvk_emit_clear_queries(struct panvk_cmd_buffer *cmd,
+    close_batch(cmd, had_batch);
+ }
+ 
++/* ani 0114: write the timestamps that are waiting for a batch, here and now
++ * (before a reset or a copy of query results sees the pool). */
++static void
++panvk_flush_timestamps_now(struct panvk_cmd_buffer *cmd)
++{
++   if (!cmd->pending_ts_n || cmd->cur_batch)
++      return;
++   bool had_batch;
++   open_batch_flags(cmd, &had_batch, false);
++   close_batch(cmd, had_batch);
++}
++
++/* Called when a batch opens: the vertex/tiler chain of the new batch writes
++ * the timestamps that were waiting for it, before its own jobs. */
++void
++panvk_per_arch(cmd_flush_timestamps)(struct panvk_cmd_buffer *cmd)
++{
++#if PAN_ARCH <= 9
++   struct panvk_batch *batch = cmd->cur_batch;
++   const uint32_t n = cmd->pending_ts_n;
++
++   cmd->pending_ts_n = 0;
++   if (!batch)
++      return;
++   for (uint32_t i = 0; i < n; i++) {
++      struct panvk_query_pool *pool = cmd->pending_ts[i].pool;
++      const uint32_t first = cmd->pending_ts[i].query;
++      for (uint32_t q = first; q < first + cmd->pending_ts[i].count; q++) {
++         panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_SYSTEM_TIMESTAMP,
++                              panvk_query_report_dev_addr(pool, q), 0);
++         panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_IMMEDIATE_32,
++                              panvk_query_available_dev_addr(pool, q), 1);
++      }
++   }
++#endif
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ panvk_per_arch(CmdResetQueryPool)(VkCommandBuffer commandBuffer,
+                                   VkQueryPool queryPool, uint32_t firstQuery,
+@@ -164,6 +201,7 @@ panvk_per_arch(CmdResetQueryPool)(VkCommandBuffer commandBuffer,
+    if (queryCount == 0)
+       return;
+ 
++   panvk_flush_timestamps_now(cmd);
+    panvk_emit_clear_queries(cmd, pool, false, firstQuery, queryCount);
+ }
+ 
+@@ -177,6 +215,21 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
+    UNUSED VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+ 
+ #if PAN_ARCH <= 9
++   /* ani 0114: by default a timestamp is written into the batch that is
++    * being recorded, after the vertex/tiler jobs recorded so far, without
++    * splitting the render pass and without making the batch wait for the
++    * fragment work of earlier batches.  With no batch open it waits for the
++    * next one instead of opening a batch of its own (Zandatsu writes about
++    * 65 a frame, which made about 900 tiny batches a second).  A timestamp
++    * then means "the vertex/tiler work before it is done", not "all fragment
++    * work before it is done".  PANVK_STRICT_TIMESTAMPS=1 restores the strict
++    * behaviour. */
++   static int strict_ts = -1;
++   if (strict_ts < 0) {
++      const char *e = getenv("PANVK_STRICT_TIMESTAMPS");
++      strict_ts = e && e[0] == '1';
++   }
++
+    /* Barrier write jobs: after every earlier job of the chain, the GPU
+     * system timestamp (as gallium JM), then the availability. With
+     * multiview, every view's query gets the timestamp (view_mask is reset at
+@@ -189,16 +242,26 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
+     * vertex/tiler chain, so split the batch: the timestamp then follows all
+     * work recorded before it, whatever the stage. Also split before the
+     * 16-bit job index runs out. */
++   if (!strict_ts && !cmd->cur_batch &&
++       cmd->pending_ts_n < ARRAY_SIZE(cmd->pending_ts)) {
++      cmd->pending_ts[cmd->pending_ts_n].pool = pool;
++      cmd->pending_ts[cmd->pending_ts_n].query = query;
++      cmd->pending_ts[cmd->pending_ts_n].count = count;
++      cmd->pending_ts_n++;
++      return;
++   }
++
+    if (cmd->cur_batch &&
+-       (cmd->cur_batch->fb.desc.gpu ||
++       ((strict_ts && cmd->cur_batch->fb.desc.gpu) ||
+         cmd->cur_batch->vtc_jc.job_index + 2 * count >= UINT16_MAX)) {
+       panvk_per_arch(cmd_close_batch)(cmd);
+       panvk_per_arch(cmd_open_batch)(cmd);
+    }
+ 
+    bool had_batch;
+-   struct panvk_batch *batch = open_batch(cmd, &had_batch);
+-   batch->timestamps = true;
++   struct panvk_batch *batch = open_batch_flags(cmd, &had_batch, strict_ts);
++   if (strict_ts)
++      batch->timestamps = true;
+    for (uint32_t q = query; q < query + count; q++) {
+       panvk_emit_write_job(cmd, batch, MALI_WRITE_VALUE_TYPE_SYSTEM_TIMESTAMP,
+                            panvk_query_report_dev_addr(pool, q), 0);
+@@ -554,6 +617,8 @@ panvk_per_arch(CmdCopyQueryPoolResults)(
+    VK_FROM_HANDLE(panvk_buffer, dst_buffer, dstBuffer);
+    dst_buffer->gpu_written = true;
+ 
++   panvk_flush_timestamps_now(cmd);
++
+    /* XXX: Do we really need that barrier when EndQuery already handle it? */
+    if ((flags & VK_QUERY_RESULT_WAIT_BIT) && cmd->cur_batch != NULL) {
+       /* close_batch(cmd, true) is a no-op: really end the batch, so the copy

@@ -1,0 +1,55 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 00ab3da..8bb890e 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -319,6 +319,12 @@ struct panvk_gprof_kind {
+    uint64_t gpu_ns, gpu_n;
+ };
+ static unsigned panvk_gprof_gts_of[256];
++/* ani 0108: GPU time between the end of one timestamped vertex/tiler chain
++ * and the start of the next one.  A timestamped batch waits for the fragment
++ * work of the batches before it, so this is where fragment work, tile
++ * flushes and idle time of the GPU show. */
++static uint64_t panvk_gprof_ts_prev_end, panvk_gprof_gap_ns, panvk_gprof_gap_n,
++   panvk_gprof_gap_max_ns, panvk_gprof_gap_big;
+ static double panvk_gprof_ns_per_tick;
+ static struct panvk_gprof_kind panvk_gprof_kinds[1024];
+ static unsigned panvk_gprof_nkinds;
+@@ -494,6 +500,19 @@ panvk_gprof_report_locked(uint64_t now)
+       if (g)
+          mesa_logi("GPROF gpu vtc total %.1f ms/s (GPU timestamps)",
+                    g / 1e6 / secs);
++      if (panvk_gprof_gap_n) {
++         mesa_logi("GPROF gpu between vtc chains %.1f ms/s (%llu gaps, avg "
++                   "%.2f ms, max %.1f ms, over 10 ms %llu); chains + gaps "
++                   "cover %.1f ms/s",
++                   panvk_gprof_gap_ns / 1e6 / secs,
++                   (unsigned long long)panvk_gprof_gap_n,
++                   panvk_gprof_gap_ns / 1e6 / panvk_gprof_gap_n,
++                   panvk_gprof_gap_max_ns / 1e6,
++                   (unsigned long long)panvk_gprof_gap_big,
++                   (g + panvk_gprof_gap_ns) / 1e6 / secs);
++      }
++      panvk_gprof_gap_ns = panvk_gprof_gap_n = panvk_gprof_gap_max_ns =
++         panvk_gprof_gap_big = 0;
+    }
+    for (unsigned i = 0; i < panvk_gprof_nkinds; i++)
+       panvk_gprof_kinds[i].ns = panvk_gprof_kinds[i].count =
+@@ -536,6 +555,17 @@ panvk_gprof_done(unsigned atom)
+          panvk_gprof_kinds[k].gpu_ns +=
+             (uint64_t)((ts[1] - ts[0]) * panvk_gprof_ns_per_tick);
+          panvk_gprof_kinds[k].gpu_n++;
++         if (panvk_gprof_ts_prev_end && ts[0] > panvk_gprof_ts_prev_end) {
++            const uint64_t gap = (uint64_t)((ts[0] - panvk_gprof_ts_prev_end) *
++                                            panvk_gprof_ns_per_tick);
++            if (gap < 500000000ull) {
++               panvk_gprof_gap_ns += gap;
++               panvk_gprof_gap_n++;
++               panvk_gprof_gap_max_ns = MAX2(panvk_gprof_gap_max_ns, gap);
++               panvk_gprof_gap_big += gap > 10000000ull;
++            }
++         }
++         panvk_gprof_ts_prev_end = ts[1];
+       }
+       panvk_gprof_gts_of[atom & 255] = 0;
+       panvk_gprof_kind_of[atom & 255] = -1;
