@@ -151,12 +151,18 @@ jobs:
           name: ani-panvk-build-${{ github.run_number }}
           path: dist/*
 
-      - name: Publish GitHub Release
+      # Every build is a pre-release, so "latest release" stays free for a build
+      # that has been tested.  The release text is the patch report: which
+      # patches applied and which were skipped.
+      - name: Publish GitHub pre-release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v-${{ github.run_number }}-${{ github.sha }}
-          name: Ani-Driver Build #${{ github.run_number }} (${{ github.sha }})
+          name: Ani-panvk build ${{ github.run_number }}${{ github.event.inputs.only_patch && format(' [only {0}]', github.event.inputs.only_patch) || '' }} (pre-release)
+          prerelease: true
+          make_latest: false
+          body_path: PATCHES.md
           files: |
             dist/*.zip
             PATCHES.md
