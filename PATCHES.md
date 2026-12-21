@@ -16,5 +16,6 @@
 - 0111-panvk-log-more-entry-points.patch
 - 0112-panvk-log-barrier-masks.patch
 - 0114-panvk-defer-timestamps.patch
+- 0116-panvk-logs-to-app-log.patch
 
-**Summary:** 12 applied, 0 skipped
+**Summary:** 13 applied, 0 skipped
