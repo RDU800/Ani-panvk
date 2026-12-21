@@ -4,17 +4,8 @@
 
 ## Patch Status
 
-- 0100-panvk-log-present-timing (1).patch
-- 0101-panvk-gpu-profile-on-by-default.patch
 - 0103-panvk-device-name-g52.patch
-- 0104-panvk-log-cpu-time-and-set-layouts.patch
-- 0105-panvk-log-shader-stats.patch
 - 0107-panvk-nested-map-reuses-mapping.patch
-- 0108-panvk-log-gpu-gaps-between-chains.patch
-- 0109-panvk-log-atoms-by-count.patch
-- 0110-panvk-log-batch-opener-entry.patch
-- 0111-panvk-log-more-entry-points.patch
-- 0112-panvk-log-barrier-masks.patch
-- 0115-panvk-defer-timestamps-clean.patch *(skipped)*
+- 0115-panvk-defer-timestamps-clean.patch
 
-**Summary:** 11 applied, 1 skipped
+**Summary:** 3 applied, 0 skipped
