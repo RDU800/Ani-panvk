@@ -1,0 +1,167 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 03600b2..326b036 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -13,6 +13,7 @@
+ #include "genxml/gen_macros.h"
+ 
+ #include "util/simple_mtx.h"
++#include "panvk_ani_fwd.h"
+ #include "panvk_cpu_prof.h"
+ #include "panvk_buffer.h"
+ #include "panvk_cmd_alloc.h"
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index b11956b..0adf82f 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -26,6 +26,7 @@
+ #include "panvk_instance.h"
+ #include "panvk_physical_device.h"
+ #include "panvk_priv_bo.h"
++#include "panvk_ani_fwd.h"
+ #include "panvk_queue.h"
+ #include "util/os_time.h"
+ #include "util/simple_mtx.h"
+diff --git a/src/panfrost/vulkan/panvk_android.c b/src/panfrost/vulkan/panvk_android.c
+index 1ae9d26..404dcd1 100644
+--- a/src/panfrost/vulkan/panvk_android.c
++++ b/src/panfrost/vulkan/panvk_android.c
+@@ -17,6 +17,7 @@
+ #include "vk_alloc.h"
+ #include "vk_android.h"
+ #include "util/log.h"
++#include "panvk_ani_fwd.h"
+ #include "util/macros.h"
+ #include "util/os_time.h"
+ #include "util/simple_mtx.h"
+diff --git a/src/panfrost/vulkan/panvk_ani_fwd.h b/src/panfrost/vulkan/panvk_ani_fwd.h
+new file mode 100644
+index 0000000..94ac85c
+--- /dev/null
++++ b/src/panfrost/vulkan/panvk_ani_fwd.h
+@@ -0,0 +1,28 @@
++/*
++ * ani 0116: driver messages in the app's own log.
++ *
++ * Android apps often cannot export logcat, and the driver's own file
++ * (panvk_errors.txt) sits in a folder most people cannot open.  Jim's driver
++ * sent its diagnostics through the Vulkan debug messenger, so they ended up in
++ * the emulator's log.  This does the same:
++ *  - panvk_errlog() lines (GPU job failures, the job history before them,
++ *    device loss) are also sent as errors;
++ *  - files that include this header send their mesa_logi() lines (GPU
++ *    profile, present timing, barrier masks) as warnings, which is what
++ *    apps print by default.
++ */
++#ifndef PANVK_ANI_FWD_H
++#define PANVK_ANI_FWD_H
++
++#include <stdbool.h>
++
++#include "util/log.h"
++#include "util/macros.h"
++
++void panvk_ani_forward(bool error, const char *msg);
++void panvk_ani_logi(const char *fmt, ...) PRINTFLIKE(1, 2);
++
++#undef mesa_logi
++#define mesa_logi(...) panvk_ani_logi(__VA_ARGS__)
++
++#endif
+diff --git a/src/panfrost/vulkan/panvk_instance.c b/src/panfrost/vulkan/panvk_instance.c
+index e02d4b1..1799ac0 100644
+--- a/src/panfrost/vulkan/panvk_instance.c
++++ b/src/panfrost/vulkan/panvk_instance.c
+@@ -321,6 +321,36 @@ panvk_env_fopen(const char *path)
+ /* Set by the physical device to the full driver name and release. */
+ const char *panvk_errlog_driver_name = "PanVK-kbase";
+ 
++/* ani 0116: the instance whose debug messengers get the driver's messages. */
++static struct vk_instance *panvk_ani_vk_instance;
++
++void panvk_ani_forward(bool error, const char *msg);
++void
++panvk_ani_forward(bool error, const char *msg)
++{
++   struct vk_instance *vk =
++      __atomic_load_n(&panvk_ani_vk_instance, __ATOMIC_ACQUIRE);
++   if (!vk)
++      return;
++   if (error)
++      vk_loge(VK_LOG_OBJS(&vk->base), "%s", msg);
++   else
++      vk_logw(VK_LOG_OBJS(&vk->base), "%s", msg);
++}
++
++void panvk_ani_logi(const char *fmt, ...) PRINTFLIKE(1, 2);
++void
++panvk_ani_logi(const char *fmt, ...)
++{
++   char buf[512];
++   va_list ap;
++   va_start(ap, fmt);
++   vsnprintf(buf, sizeof(buf), fmt, ap);
++   va_end(ap);
++   mesa_log(MESA_LOG_INFO, "MESA", "%s", buf);
++   panvk_ani_forward(false, buf);
++}
++
+ static int panvk_errlog_fd = -2;
+ static simple_mtx_t panvk_errlog_lock = SIMPLE_MTX_INITIALIZER;
+ 
+@@ -367,22 +397,29 @@ void panvk_errlog(const char *fmt, ...) PRINTFLIKE(1, 2);
+ void
+ panvk_errlog(const char *fmt, ...)
+ {
++   char msg[512];
++   va_list ap;
++   va_start(ap, fmt);
++   int n = vsnprintf(msg, sizeof(msg) - 1, fmt, ap);
++   va_end(ap);
++   if (n <= 0)
++      return;
++   n = MIN2(n, (int)sizeof(msg) - 2);
++
+    simple_mtx_lock(&panvk_errlog_lock);
+    if (panvk_errlog_fd == -2)
+       panvk_errlog_fd = panvk_errlog_open();
+    if (panvk_errlog_fd >= 0) {
+       char line[512];
+-      va_list ap;
+-      va_start(ap, fmt);
+-      int n = vsnprintf(line, sizeof(line) - 1, fmt, ap);
+-      va_end(ap);
+-      if (n > 0) {
+-         n = MIN2(n, (int)sizeof(line) - 2);
+-         line[n++] = '\n';
+-         (void)!write(panvk_errlog_fd, line, n);
+-      }
++      memcpy(line, msg, n);
++      line[n] = '\n';
++      (void)!write(panvk_errlog_fd, line, n + 1);
+    }
+    simple_mtx_unlock(&panvk_errlog_lock);
++
++   /* ani 0116: also in the app's own log. */
++   msg[n] = 0;
++   panvk_ani_forward(true, msg);
+ }
+ 
+ static void __attribute__((constructor))
+@@ -744,6 +781,8 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+ 
+    panvk_init_dri_options(instance);
+ 
++   __atomic_store_n(&panvk_ani_vk_instance, &instance->vk, __ATOMIC_RELEASE);
++
+    instance->kmod.allocator = (struct pan_kmod_allocator){
+       .zalloc = panvk_kmod_zalloc,
+       .free = panvk_kmod_free,
+@@ -779,6 +818,7 @@ panvk_DestroyInstance(VkInstance _instance,
+    driDestroyOptionCache(&instance->drirc.options);
+    driDestroyOptionInfo(&instance->drirc.available_options);
+ 
++   __atomic_store_n(&panvk_ani_vk_instance, NULL, __ATOMIC_RELEASE);
+    vk_instance_finish(&instance->vk);
+    vk_free(&instance->vk.alloc, instance);
+ }
