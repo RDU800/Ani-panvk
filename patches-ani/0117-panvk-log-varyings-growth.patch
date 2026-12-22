@@ -1,0 +1,48 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 0adf82f..accd53f 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -588,6 +588,35 @@ panvk_gprof_report_locked(uint64_t now)
+    panvk_gprof_window = now;
+ }
+ 
++/* ani 0117: which batch makes the indirect varyings buffers grow.  They grow
++ * on GPU page faults, so a batch that needs a lot of varyings memory shows up
++ * as a jump of the committed size.  The size is an ioctl, so it is polled at
++ * most every 20 ms, when an atom completes; that atom is close to the batch
++ * that grew the buffers, not always the one. */
++static double panvk_gprof_vary_last_mib;
++static uint64_t panvk_gprof_vary_poll_ns;
++
++static void
++panvk_gprof_vary_watch(uint64_t now, int k, unsigned atom)
++{
++   struct panvk_device *d = panvk_gprof_dev;
++   if (!d || now - panvk_gprof_vary_poll_ns < 20000000ull)
++      return;
++   panvk_gprof_vary_poll_ns = now;
++
++   const double mib = gprof_committed_mib(d->indirect_varying_buffer) +
++                      gprof_committed_mib(d->indirect_varying_buffer2);
++   if (mib >= panvk_gprof_vary_last_mib + 8.0) {
++      mesa_logi("GPROF varyings grew %.0f -> %.0f MiB near atom %u (%u draws, "
++                "%u jobs): %s",
++                panvk_gprof_vary_last_mib, mib, atom,
++                (unsigned)panvk_gprof_draws_of[atom & 255],
++                (unsigned)panvk_gprof_jobs_of[atom & 255],
++                k >= 0 ? panvk_gprof_kinds[k].sig : "?");
++   }
++   panvk_gprof_vary_last_mib = mib;
++}
++
+ static void
+ panvk_gprof_done(unsigned atom)
+ {
+@@ -638,6 +667,7 @@ panvk_gprof_done(unsigned atom)
+       panvk_gprof_kind_of[atom & 255] = -1;
+    }
+    panvk_gprof_last_done = now;
++   panvk_gprof_vary_watch(now, k, atom);
+    if (!panvk_gprof_window)
+       panvk_gprof_window = now;
+    else if (now - panvk_gprof_window > 5000000000ull)
