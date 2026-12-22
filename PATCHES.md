@@ -17,5 +17,6 @@
 - 0112-panvk-log-barrier-masks.patch
 - 0114-panvk-defer-timestamps.patch
 - 0116-panvk-logs-to-app-log.patch
+- 0117-panvk-log-varyings-growth.patch
 
-**Summary:** 13 applied, 0 skipped
+**Summary:** 14 applied, 0 skipped
