@@ -18,5 +18,6 @@
 - 0114-panvk-defer-timestamps.patch
 - 0116-panvk-logs-to-app-log.patch
 - 0117-panvk-log-varyings-growth.patch
+- 0118-panvk-bonfire-batch-draw-cap.patch
 
-**Summary:** 14 applied, 0 skipped
+**Summary:** 15 applied, 0 skipped
