@@ -19,5 +19,6 @@
 - 0116-panvk-logs-to-app-log.patch
 - 0117-panvk-log-varyings-growth.patch
 - 0118-panvk-bonfire-batch-draw-cap.patch
+- 0119-panvk-bonfire-discard-draw-cap.patch
 
-**Summary:** 15 applied, 0 skipped
+**Summary:** 16 applied, 0 skipped
