@@ -1,0 +1,17 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index 145b69b..f6d0bc9 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -2150,7 +2150,11 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+    /* ani 0119: draws with rasterizer discard (Xbox memexport draws) have no
+     * fragment job to split, and each needs a position buffer for all its
+     * vertices (about 1.4 MiB): 32 of them took 44 MiB.  Split them every 8. */
+-   if (draw_cap && rs->rasterizer_discard_enable)
++   /* ani 0120: Bonfire's batches with no framebuffer attachment at all
++    * (rp=0x0 in the profile) are what grew the varyings buffers; 0119's test
++    * on rasterizer discard alone did not catch them. */
++   if (draw_cap &&
++       (rs->rasterizer_discard_enable || !cmdbuf->state.gfx.render.bound_attachments))
+       draw_cap = MIN2(draw_cap, 8);
+    if (draw_cap && draw->tess_phase != PANVK_TESS_PHASE_TES &&
+        batch->diag.draws >= draw_cap) {
