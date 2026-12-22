@@ -1,0 +1,116 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+index 5cc615e..b286470 100644
+--- a/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
++++ b/src/panfrost/vulkan/jm/panvk_cmd_buffer.h
+@@ -113,6 +113,8 @@ struct panvk_batch {
+       uint32_t dispatches, cs_hash, wg[3], local[3];
+       /* SPIR-V hash of the first draw's fragment shader (GPU profile). */
+       uint32_t fs_hash;
++      /* ani 0121: SPIR-V hash of the first draw's vertex shader. */
++      uint32_t vs_hash;
+       uintptr_t opener; /* return address of cmd_open_batch's caller */
+       /* ani 0110: the entry point (panvk_cpu_prof.h, id + 1) that was running
+        * when the batch was opened, 0 = none. */
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index f6d0bc9..e680073 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3328,6 +3328,12 @@ panvk_v7_select_alt_shaders(struct panvk_cmd_buffer *cmdbuf)
+ static inline void
+ diag_note_fs(struct panvk_cmd_buffer *cmdbuf, struct panvk_batch *batch)
+ {
++   if (!batch->diag.vs_hash && cmdbuf->state.gfx.vs.shader) {
++      const struct panvk_shader_variant *vs =
++         panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader);
++      if (vs)
++         batch->diag.vs_hash = vs->diag_src_hash;
++   }
+    if (batch->diag.fs_hash || !cmdbuf->state.gfx.fs.required)
+       return;
+    const struct panvk_shader_variant *fs =
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index accd53f..d00273d 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -686,7 +686,7 @@ panvk_gprof_submit(uint64_t atom, const char *kind,
+       op -= (uintptr_t)dli.dli_fbase;
+    snprintf(sig, sizeof(sig),
+             "%s op=%lx pc=%d/%u fb=%ux%u rp=%ux%u s%u c%u z%u ld%x/%u%s%s%s "
+-            "cs=%08x wg=%ux%ux%u l=%ux%u fs=%08x in=%u af=%u",
++            "cs=%08x wg=%ux%ux%u l=%ux%u fs=%08x vs=%08x in=%u af=%u",
+             kind, (unsigned long)op, batch->diag.precomp,
+             batch->diag.precomp_n, batch->diag.fb_w, batch->diag.fb_h,
+             batch->diag.rp_w, batch->diag.rp_h, batch->diag.rp_samples,
+@@ -697,7 +697,7 @@ panvk_gprof_submit(uint64_t atom, const char *kind,
+             batch->diag.dispatches ? batch->diag.cs_hash : 0,
+             batch->diag.wg[0], batch->diag.wg[1], batch->diag.wg[2],
+             batch->diag.local[0], batch->diag.local[1], batch->diag.fs_hash,
+-            batch->diag.entry, batch->after_frag ? 1u : 0u);
++            batch->diag.vs_hash, batch->diag.entry, batch->after_frag ? 1u : 0u);
+    simple_mtx_lock(&panvk_gprof_lock);
+    int k = -1;
+    for (unsigned i = 0; i < panvk_gprof_nkinds; i++)
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index 3b7758a..5319db7 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -4245,6 +4245,14 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
+                    (unsigned)util_dynarray_num_elements(&binary, uint8_t));
+    }
+ 
++   extern void panvk_ani_logi(const char *fmt, ...);
++#define ANI_SHADER_LOG(...)                                                    \
++   do {                                                                        \
++      if (fwd)                                                                 \
++         panvk_ani_logi(__VA_ARGS__);                                          \
++      else                                                                     \
++         mesa_logi(__VA_ARGS__);                                               \
++   } while (0)
+    /* ani 0105: GPU profile, one line a shader (the first 1500, and every one
+     * that needs stack memory or more than 32 registers, which halves the
+     * threads per core on Bifrost).  The hash is the one printed as fs=/cs= in
+@@ -4260,13 +4268,26 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
+       const bool heavy =
+          shader->info.tls_size || shader->info.work_reg_count > 32;
+       const bool room = p_atomic_inc_return(&logged) <= 1500;
++      /* ani 0121: the heavy ones also go to the app's own log (at most 150),
++       * the rest only to logcat. */
++      static uint32_t fwd_logged;
++      bool fwd = false;
++#if PAN_ARCH < 9
++      if (shader->info.stats.isa == PAN_STAT_BIFROST) {
++         const struct bifrost_stats *hs = &shader->info.stats.bifrost;
++         fwd = heavy || hs->instrs >= 150 || hs->ldst >= 24;
++      }
++#else
++      fwd = heavy;
++#endif
++      fwd = fwd && p_atomic_inc_return(&fwd_logged) <= 150;
+       if (gprof && (heavy || room)) {
+          const unsigned code_B =
+             (unsigned)util_dynarray_num_elements(&binary, uint8_t);
+ #if PAN_ARCH < 9
+          if (shader->info.stats.isa == PAN_STAT_BIFROST) {
+             const struct bifrost_stats *bs = &shader->info.stats.bifrost;
+-            mesa_logi("GPROF shader %s %08x%s: %u instrs, %u tuples, %u "
++            ANI_SHADER_LOG("GPROF shader %s %08x%s: %u instrs, %u tuples, %u "
+                       "clauses, arith %.0f tex %.0f varying %.0f ldst %.0f, "
+                       "%u work regs (%u used), %u threads, %u uniforms, "
+                       "spills %u fills %u loops %u, stack %u B/thread, %u B code",
+@@ -4285,7 +4306,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
+          } else
+ #endif
+          {
+-            mesa_logi("GPROF shader %s %08x: %u work regs, stack %u B/thread, "
++            ANI_SHADER_LOG("GPROF shader %s %08x: %u work regs, stack %u B/thread, "
+                       "%u B code",
+                       _mesa_shader_stage_to_abbrev(nir->info.stage),
+                       shader->diag_src_hash, shader->info.work_reg_count,
+@@ -4294,6 +4315,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
+       }
+    }
+ 
++#undef ANI_SHADER_LOG
+    /* Propagate potential additional FAU values into the panvk info struct. */
+    /* FAU consts are pushed as 32bit values, but total_count is for 64bit
+     * ones. */
