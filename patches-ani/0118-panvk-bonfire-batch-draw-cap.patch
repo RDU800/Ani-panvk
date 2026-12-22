@@ -1,0 +1,60 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index 7c07f1e..6ee9ac4 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -16,6 +16,7 @@
+ #include "genxml/gen_macros.h"
+ 
+ #include "panvk_cpu_prof.h"
++#include "panvk_ani_fwd.h"
+ #include "panvk_buffer.h"
+ #include "panvk_device_memory.h"
+ #include "panvk_cmd_alloc.h"
+@@ -2088,6 +2089,31 @@ panvk_draw_jobs(uint32_t layers)
+    return PANVK_DRAW_JOBS_FIXED + PANVK_DRAW_JOBS_PER_LAYER * MAX2(layers, 1);
+ }
+ 
++/* ani 0118: a batch is closed after this many draws (0 = no limit).  The
++ * indirect varyings buffers grow to what the biggest batch needs, and a batch
++ * of 150 draws of Dark Souls II took 275 MiB of them (548 MiB with both
++ * halves), which with the rest of the game's memory got the process killed.
++ * More, shorter batches keep the buffers small, at the price of one fragment
++ * job more for each split.  On by default for Bonfire only;
++ * PANVK_BATCH_DRAW_CAP=<n> sets it, 0 turns it off. */
++static unsigned
++panvk_ani_batch_draw_cap(void)
++{
++   static int cap = -1;
++   if (cap < 0) {
++      const char *e = getenv("PANVK_BATCH_DRAW_CAP");
++      if (e && e[0]) {
++         cap = MAX2(atoi(e), 0);
++      } else {
++         const char *name = util_get_process_name();
++         cap = name && strcasestr(name, "bonfire") ? 32 : 0;
++      }
++      if (cap)
++         mesa_logi("panvk: a batch is closed after %d draws (memory cap)", cap);
++   }
++   return cap;
++}
++
+ static VkResult
+ prepare_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+ {
+@@ -2118,6 +2144,15 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw)
+       batch = panvk_per_arch(cmd_open_batch)(cmdbuf);
+    }
+ 
++   /* ani 0118: limit the draws of a batch (the tess eval draw stays in the
++    * chain of its tessellator jobs). */
++   const unsigned draw_cap = panvk_ani_batch_draw_cap();
++   if (draw_cap && draw->tess_phase != PANVK_TESS_PHASE_TES &&
++       batch->diag.draws >= draw_cap) {
++      panvk_per_arch(cmd_close_batch)(cmdbuf);
++      batch = panvk_per_arch(cmd_open_batch)(cmdbuf);
++   }
++
+    /* variableMultisampleRate (jm-v7 042): an attachment-less pass takes the
+     * sample count of its draws. The FBD and tiler context of a batch have
+     * one, so a draw with another count closes the batch (its fragment job
