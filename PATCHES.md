@@ -22,5 +22,6 @@
 - 0118-panvk-bonfire-batch-draw-cap.patch
 - 0119-panvk-bonfire-discard-draw-cap.patch
 - 0120-panvk-bonfire-attachmentless-draw-cap.patch
+- 0121-panvk-log-vertex-shader-hash.patch
 
-**Summary:** 18 applied, 0 skipped
+**Summary:** 19 applied, 0 skipped
