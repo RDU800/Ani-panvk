@@ -1,0 +1,25 @@
+diff --git a/src/panfrost/compiler/bifrost/bi_ra.c b/src/panfrost/compiler/bifrost/bi_ra.c
+index ff20ff5..b4a2ae4 100644
+--- a/src/panfrost/compiler/bifrost/bi_ra.c
++++ b/src/panfrost/compiler/bifrost/bi_ra.c
+@@ -1915,6 +1915,20 @@ bi_register_allocate(bi_context *ctx)
+          bi_print_shader(ctx, stderr);
+       }
+       unsigned register_demand = bi_calc_register_demand(ctx);
++
++      /* ani 0122: a shader that needs a few more than 32 registers gets the
++       * 64 register file and so one thread per core instead of two, which
++       * leaves the core idle while it waits for loads (a vertex shader that
++       * fetches its vertices from memory is mostly waiting).  Spilling the
++       * few values that do not fit costs less than half the threads, so spill
++       * down to 32 when the demand is no more than 40; the allocator below
++       * tries the 32 register file first and falls back to 64 if that fails.
++       */
++      if (ctx->arch >= 7 && ctx->arch < 9 && !ctx->inputs->is_blend &&
++          regs_to_use == BI_MAX_REGS && register_demand > 32 &&
++          register_demand <= 40)
++         regs_to_use = 32;
++
+       if (register_demand > regs_to_use) {
+          /* spill registers if we can */
+          if (ctx->inputs->is_blend)
