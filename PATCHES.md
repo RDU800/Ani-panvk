@@ -23,6 +23,6 @@
 - 0119-panvk-bonfire-discard-draw-cap.patch
 - 0120-panvk-bonfire-attachmentless-draw-cap.patch
 - 0121-panvk-log-vertex-shader-hash.patch
-- 0122-bifrost-spill-to-32-regs.patch
+- 0123-panvk-queue-limiter.patch
 
 **Summary:** 20 applied, 0 skipped
