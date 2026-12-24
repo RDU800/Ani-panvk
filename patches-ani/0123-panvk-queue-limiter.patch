@@ -1,0 +1,76 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index d00273d..d4acc0a 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -29,6 +29,7 @@
+ #include "panvk_ani_fwd.h"
+ #include "panvk_queue.h"
+ #include "util/os_time.h"
++#include "util/u_process.h"
+ #include "util/simple_mtx.h"
+ 
+ #include "vk_framebuffer.h"
+@@ -1083,6 +1084,54 @@ panvk_v7_vary_trim(struct panvk_device *dev)
+ }
+ #endif
+ 
++/* ani 0123: a limit on the atoms in flight (0 = none).  A submit waits, before
++ * it sends its own atoms, until no more than this many earlier ones are still
++ * running, so the app cannot queue many frames ahead of the GPU.  It never
++ * waits more than 3 s.  On by default for Bonfire only (100 atoms);
++ * PANVK_ATOM_LIMIT=<n> sets it, 0 turns it off. */
++static unsigned
++panvk_ani_atom_limit(void)
++{
++   static int limit = -1;
++   if (limit < 0) {
++      const char *e = getenv("PANVK_ATOM_LIMIT");
++      if (e && e[0]) {
++         limit = MAX2(atoi(e), 0);
++      } else {
++         const char *name = util_get_process_name();
++         limit = name && strcasestr(name, "bonfire") ? 100 : 0;
++      }
++      if (limit)
++         mesa_logi("panvk: a submit waits while more than %d atoms are in "
++                   "flight", limit);
++   }
++   return limit;
++}
++
++static void
++panvk_ani_throttle(struct panvk_device *dev)
++{
++   const unsigned limit = panvk_ani_atom_limit();
++   if (!limit)
++      return;
++
++   const int64_t t0 = os_time_get_nano();
++   unsigned n;
++   while ((n = kbase_kmod_atoms_in_flight(dev->kmod.dev)) > limit) {
++      if (os_time_get_nano() - t0 > 3000000000ll)
++         break;
++      os_time_sleep(1000);
++   }
++
++   const double waited_ms = (os_time_get_nano() - t0) / 1e6;
++   static unsigned logged;
++   if (waited_ms >= 50.0 && logged < 40) {
++      logged++;
++      mesa_logi("panvk: queue limiter waited %.0f ms (%u atoms in flight, "
++                "limit %u)", waited_ms, n, limit);
++   }
++}
++
+ VkResult
+ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_submit *submit)
+ {
+@@ -1090,6 +1139,8 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
+    struct panvk_gpu_queue *queue = container_of(vk_queue, struct panvk_gpu_queue, vk);
+    struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
+    panvk_gprof_dev = dev;
++   if (submit->command_buffer_count)
++      panvk_ani_throttle(dev);
+ #if PAN_ARCH < 9
+    panvk_v7_vary_trim(dev);
+ #endif
