@@ -23,6 +23,7 @@
 - 0119-panvk-bonfire-discard-draw-cap.patch
 - 0120-panvk-bonfire-attachmentless-draw-cap.patch
 - 0121-panvk-log-vertex-shader-hash.patch
-- 0123-panvk-queue-limiter.patch
+- 0124-panvk-vary-precommit.patch
+- 0125-panvk-fix-vs-hash-capture.patch
 
-**Summary:** 20 applied, 0 skipped
+**Summary:** 21 applied, 0 skipped
