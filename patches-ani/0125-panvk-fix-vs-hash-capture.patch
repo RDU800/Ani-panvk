@@ -1,0 +1,20 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index e680073..cdbb09a 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3329,10 +3329,11 @@ static inline void
+ diag_note_fs(struct panvk_cmd_buffer *cmdbuf, struct panvk_batch *batch)
+ {
+    if (!batch->diag.vs_hash && cmdbuf->state.gfx.vs.shader) {
+-      const struct panvk_shader_variant *vs =
+-         panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader);
+-      if (vs)
+-         batch->diag.vs_hash = vs->diag_src_hash;
++      /* ani 0125: the hash is kept by the variant that was compiled, which is
++       * not always variants[0] (an IDVS vertex shader has its own). */
++      const struct panvk_shader *vs = cmdbuf->state.gfx.vs.shader;
++      for (unsigned i = 0; i < PANVK_VS_VARIANTS && !batch->diag.vs_hash; i++)
++         batch->diag.vs_hash = vs->variants[i].diag_src_hash;
+    }
+    if (batch->diag.fs_hash || !cmdbuf->state.gfx.fs.required)
+       return;

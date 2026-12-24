@@ -1,0 +1,84 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index d00273d..2dee0e6 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -29,6 +29,7 @@
+ #include "panvk_ani_fwd.h"
+ #include "panvk_queue.h"
+ #include "util/os_time.h"
++#include "util/u_process.h"
+ #include "util/simple_mtx.h"
+ 
+ #include "vk_framebuffer.h"
+@@ -1031,9 +1032,61 @@ struct vary_trim_state {
+    uint64_t next_ns;
+ };
+ 
++/* ani 0124: the indirect varyings buffers grow on GPU page faults, and a
++ * burst of growth (50 -> 270 MiB in ten seconds in Dark Souls II) with little
++ * RAM free stalled GPU jobs for seconds and ended in a hang or a kill.  This
++ * commits each buffer to a floor at the first submit, while nothing runs, and
++ * keeps the trim below from taking it away.  On by default for Bonfire only
++ * (160 MiB each); PANVK_VARY_FLOOR_MB=<n> sets it, 0 turns it off. */
++static uint64_t
++panvk_ani_vary_floor(void)
++{
++   static int64_t floor_mb = -1;
++   if (floor_mb < 0) {
++      const char *e = getenv("PANVK_VARY_FLOOR_MB");
++      if (e && e[0]) {
++         floor_mb = MAX2(atoi(e), 0);
++      } else {
++         const char *name = util_get_process_name();
++         floor_mb = name && strcasestr(name, "bonfire") ? 160 : 0;
++      }
++   }
++   return (uint64_t)floor_mb << 20;
++}
++
++static void
++panvk_ani_vary_precommit(struct panvk_device *dev)
++{
++   static bool done;
++   if (done)
++      return;
++   done = true;
++
++   const uint64_t floor = panvk_ani_vary_floor();
++   if (!floor)
++      return;
++   struct panvk_priv_bo *bufs[2] = {dev->indirect_varying_buffer,
++                                    dev->indirect_varying_buffer2};
++   for (unsigned i = 0; i < 2; i++) {
++      if (!bufs[i])
++         continue;
++      const uint64_t c = kbase_kmod_bo_committed_bytes(bufs[i]->bo);
++      if (c >= floor)
++         continue;
++      const int64_t t0 = os_time_get_nano();
++      const bool ok = kbase_kmod_bo_set_committed_bytes(bufs[i]->bo, floor);
++      mesa_logi("panvk: varying buffer %u pre-committed %" PRIu64 " -> %" PRIu64
++                " MiB: %s (%.0f ms)", i, c >> 20, floor >> 20,
++                ok ? "ok" : "refused",
++                (os_time_get_nano() - t0) / 1e6);
++   }
++}
++
+ static void
+ panvk_v7_vary_trim(struct panvk_device *dev)
+ {
++   panvk_ani_vary_precommit(dev);
++
+    static int on = -1;
+    if (on < 0) {
+       const char *e = getenv("PANVK_V7_VARY_TRIM");
+@@ -1057,7 +1110,8 @@ panvk_v7_vary_trim(struct panvk_device *dev)
+    if (!due || kbase_kmod_atoms_in_flight(dev->kmod.dev))
+       return;
+ 
+-   const uint64_t min_keep = 16ull << 20, step = 2ull << 20;
++   const uint64_t min_keep = MAX2(16ull << 20, panvk_ani_vary_floor()),
++                  step = 2ull << 20;
+    for (unsigned i = 0; i < 2; i++) {
+       struct vary_trim_state *t = &st[i];
+       if (!bufs[i] || now < t->next_ns)
