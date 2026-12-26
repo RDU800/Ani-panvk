@@ -25,5 +25,6 @@
 - 0121-panvk-log-vertex-shader-hash.patch
 - 0124-panvk-vary-precommit.patch
 - 0125-panvk-fix-vs-hash-capture.patch
+- 0126-panvk-no-present-wait-gts-draws-only.patch
 
-**Summary:** 21 applied, 0 skipped
+**Summary:** 22 applied, 0 skipped
