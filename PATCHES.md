@@ -26,5 +26,6 @@
 - 0124-panvk-vary-precommit.patch
 - 0125-panvk-fix-vs-hash-capture.patch
 - 0126-panvk-no-present-wait-gts-draws-only.patch
+- 0127-kbase-wait-finished-atom-before-flush.patch
 
-**Summary:** 22 applied, 0 skipped
+**Summary:** 23 applied, 0 skipped
