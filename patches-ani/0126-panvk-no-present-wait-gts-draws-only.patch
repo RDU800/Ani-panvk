@@ -1,0 +1,50 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index 241fe04..4826c97 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -447,7 +447,11 @@ cmd_close_batch_impl(struct panvk_cmd_buffer *cmdbuf)
+ 
+    list_addtail(&batch->node, &cmdbuf->batches);
+ 
+-   if (batch->vtc_jc.first_job && panvk_per_arch(gts_on)())
++   /* ani 0126: only chains that draw get the timestamp jobs; a compute or
++    * transfer only chain has nothing to time (FauxVkTest lost the device in a
++    * first submit of a clear and a compute with the timestamps on). */
++   if (batch->vtc_jc.first_job && batch->diag.draws &&
++       panvk_per_arch(gts_on)())
+       emit_gts(cmdbuf, batch);
+ 
+    if (batch->tlsinfo.tls.size) {
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index 9bd0e62..9c763b3 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -130,8 +130,11 @@ panvk_per_arch(get_physical_device_extensions)(
+       .KHR_incremental_present = true,
+       .KHR_present_id = true,
+       .KHR_present_id2 = true,
+-      .KHR_present_wait = true,
+-      .KHR_present_wait2 = true,
++      /* ani 0126: vkWaitForPresentKHR crashed (signal 7) in FauxVkTest, and
++       * on Android the system loader owns the swapchain, so the driver cannot
++       * wait for a present itself.  Not offered, so apps fall back. */
++      .KHR_present_wait = false,
++      .KHR_present_wait2 = false,
+       .KHR_swapchain = true,
+       .KHR_swapchain_mutable_format = true,
+       .KHR_swapchain_maintenance1 = true,
+@@ -826,11 +829,11 @@ panvk_per_arch(get_physical_device_features)(
+       /* VK_KHR_present_id2 */
+       .presentId2 = true,
+ 
+-      /* VK_KHR_present_wait */
+-      .presentWait = true,
++      /* VK_KHR_present_wait (ani 0126: off, see the extension list) */
++      .presentWait = false,
+ 
+       /* VK_KHR_present_wait2 */
+-      .presentWait2 = true,
++      .presentWait2 = false,
+ #endif
+ 
+       /* VK_EXT_device_address_binding_report */
