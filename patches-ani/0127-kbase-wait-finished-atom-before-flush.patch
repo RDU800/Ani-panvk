@@ -1,0 +1,60 @@
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 93187ac..e25b5b3 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -3686,6 +3686,42 @@ kbase_atom_alloc(struct kbase_kmod_dev *kd, struct pan_kmod_bo **bos,
+    return NULL;
+ }
+ 
++/* ani 0127: the state of an atom that is already finished, if it is.  A wait
++ * for finished work flushed the deferred submissions first, so a fence of
++ * old work could end up behind a later batch of jobs (FauxVkTest
++ * sync.fence_wait_after_job_wrap: 95 ms where 5 ms is allowed). */
++static bool
++kbase_atom_try_done(struct kbase_kmod_dev *kd, uint64_t atom_num, bool *ok)
++{
++   bool present = false, done = false;
++
++   simple_mtx_lock(&kd->atoms_lock);
++   for (unsigned i = 0; i < KBASE_MAX_ATOMS; i++) {
++      struct kbase_atom_slot *s = &kd->atoms[i];
++      if (s->atom_number != atom_num)
++         continue;
++      present = true;
++      if (s->completed) {
++         *ok = !s->errored;
++         if (s->waiters > 0 && --s->waiters == 0)
++            s->atom_number = 0;
++         done = true;
++      }
++      break;
++   }
++   if (!present) {
++      if (kd->atom_failed[atom_num]) {
++         *ok = false;
++         done = true;
++      } else if (kd->last_done_atom_ctx[atom_num] == atom_num) {
++         *ok = kd->last_done_code_ctx[atom_num] == BASE_JD_EVENT_DONE;
++         done = true;
++      }
++   }
++   simple_mtx_unlock(&kd->atoms_lock);
++   return done;
++}
++
+ static bool
+ kbase_wait_atom(struct kbase_kmod_dev *kd, uint64_t atom_num,
+                  int64_t timeout_ns)
+@@ -3696,6 +3732,12 @@ kbase_wait_atom(struct kbase_kmod_dev *kd, uint64_t atom_num,
+       errno = EINVAL;
+       return false;
+    }
++
++   if (kbase_drain_events(kd, 0) >= 0) {
++      bool ok;
++      if (kbase_atom_try_done(kd, atom_num, &ok))
++         return ok;
++   }
+    kbase_defer_flush();
+ 
+    int64_t deadline = timeout_ns < 0 ? -1 :
