@@ -1,0 +1,90 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index 9c763b3..64b6fb1 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -130,11 +130,11 @@ panvk_per_arch(get_physical_device_extensions)(
+       .KHR_incremental_present = true,
+       .KHR_present_id = true,
+       .KHR_present_id2 = true,
+-      /* ani 0126: vkWaitForPresentKHR crashed (signal 7) in FauxVkTest, and
+-       * on Android the system loader owns the swapchain, so the driver cannot
+-       * wait for a present itself.  Not offered, so apps fall back. */
+-      .KHR_present_wait = false,
+-      .KHR_present_wait2 = false,
++      /* ani 0129: offered again (some emulators ask for it).  The crash in
++       * FauxVkTest was the swapchain having no wait_for_present callback for
++       * vkWaitForPresentKHR; panvk_wsi.c has both now. */
++      .KHR_present_wait = true,
++      .KHR_present_wait2 = true,
+       .KHR_swapchain = true,
+       .KHR_swapchain_mutable_format = true,
+       .KHR_swapchain_maintenance1 = true,
+@@ -829,11 +829,11 @@ panvk_per_arch(get_physical_device_features)(
+       /* VK_KHR_present_id2 */
+       .presentId2 = true,
+ 
+-      /* VK_KHR_present_wait (ani 0126: off, see the extension list) */
+-      .presentWait = false,
++      /* VK_KHR_present_wait */
++      .presentWait = true,
+ 
+       /* VK_KHR_present_wait2 */
+-      .presentWait2 = false,
++      .presentWait2 = true,
+ #endif
+ 
+       /* VK_EXT_device_address_binding_report */
+diff --git a/src/panfrost/vulkan/panvk_wsi.c b/src/panfrost/vulkan/panvk_wsi.c
+index e485002..d0d664f 100644
+--- a/src/panfrost/vulkan/panvk_wsi.c
++++ b/src/panfrost/vulkan/panvk_wsi.c
+@@ -57,6 +57,7 @@ panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
+ #include "panvk_image.h"
+ #include "vk_object.h"
+ #include "vk_android.h"
++#include "util/os_time.h"
+ 
+ struct panvk_android_swapchain_image {
+    struct wsi_image base;
+@@ -247,15 +248,26 @@ panvk_android_swapchain_release_images(struct wsi_swapchain *swapchain,
+    return VK_SUCCESS;
+ }
+ 
++/* ani 0129: wait until the present with this id has finished, or the timeout
++ * (relative, in ns) runs out.  vkQueuePresentKHR finishes a present before
++ * it returns, on the queue's thread, so a waiter on another thread polls. */
+ static VkResult
+-panvk_android_swapchain_wait_for_present2(struct wsi_swapchain *swapchain,
+-                                          uint64_t present_id,
+-                                          uint64_t timeout)
++panvk_android_swapchain_wait_for_present(struct wsi_swapchain *swapchain,
++                                         uint64_t present_id,
++                                         uint64_t timeout)
+ {
+    struct panvk_android_swapchain *chain =
+       (struct panvk_android_swapchain *)swapchain;
+-
+-   return present_id <= chain->completed_present_id ? VK_SUCCESS : VK_TIMEOUT;
++   const int64_t start = os_time_get_nano();
++
++   while (present_id > __atomic_load_n(&chain->completed_present_id,
++                                       __ATOMIC_ACQUIRE)) {
++      if (timeout != UINT64_MAX &&
++          (uint64_t)(os_time_get_nano() - start) >= timeout)
++         return VK_TIMEOUT;
++      os_time_sleep(500);
++   }
++   return VK_SUCCESS;
+ }
+ 
+ static VkResult
+@@ -350,7 +362,8 @@ panvk_wsi_android_create_swapchain(
+     chain->base.get_wsi_image = panvk_android_swapchain_get_wsi_image;
+    chain->base.acquire_next_image = panvk_android_swapchain_acquire_next_image;
+    chain->base.queue_present = panvk_android_swapchain_queue_present;
+-   chain->base.wait_for_present2 = panvk_android_swapchain_wait_for_present2;
++   chain->base.wait_for_present = panvk_android_swapchain_wait_for_present;
++   chain->base.wait_for_present2 = panvk_android_swapchain_wait_for_present;
+    chain->base.release_images = panvk_android_swapchain_release_images;
+    chain->base.image_count = num_images;
+    chain->next_image = 0;
