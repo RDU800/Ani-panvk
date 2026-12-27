@@ -1,0 +1,97 @@
+diff --git a/src/panfrost/vulkan/panvk_wsi.c b/src/panfrost/vulkan/panvk_wsi.c
+index d0d664f..dac23ee 100644
+--- a/src/panfrost/vulkan/panvk_wsi.c
++++ b/src/panfrost/vulkan/panvk_wsi.c
+@@ -58,6 +58,8 @@ panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
+ #include "vk_object.h"
+ #include "vk_android.h"
+ #include "util/os_time.h"
++#include "util/simple_mtx.h"
++#include "util/macros.h"
+ 
+ struct panvk_android_swapchain_image {
+    struct wsi_image base;
+@@ -270,6 +272,67 @@ panvk_android_swapchain_wait_for_present(struct wsi_swapchain *swapchain,
+    return VK_SUCCESS;
+ }
+ 
++/* ani 0130: the swapchains this driver made.  On Android the system loader
++ * usually owns the swapchain, and the VkSwapchainKHR an app then passes to
++ * vkWaitForPresentKHR is the loader's, not ours: the common code treated it as
++ * a wsi_swapchain and crashed (signal 7 at -1 in FauxVkTest).  A handle that
++ * is not one of ours cannot be waited for here, so the wait returns at once
++ * (the frame is not held back, but the app does not crash). */
++static simple_mtx_t panvk_chains_lock = SIMPLE_MTX_INITIALIZER;
++static const struct wsi_swapchain *panvk_chains[32];
++
++static void
++panvk_chains_set(const struct wsi_swapchain *sc, bool add)
++{
++   simple_mtx_lock(&panvk_chains_lock);
++   for (unsigned i = 0; i < ARRAY_SIZE(panvk_chains); i++) {
++      if (add && !panvk_chains[i]) {
++         panvk_chains[i] = sc;
++         break;
++      } else if (!add && panvk_chains[i] == sc) {
++         panvk_chains[i] = NULL;
++         break;
++      }
++   }
++   simple_mtx_unlock(&panvk_chains_lock);
++}
++
++static struct wsi_swapchain *
++panvk_chains_find(VkSwapchainKHR handle)
++{
++   struct wsi_swapchain *found = NULL;
++   simple_mtx_lock(&panvk_chains_lock);
++   for (unsigned i = 0; i < ARRAY_SIZE(panvk_chains); i++) {
++      if (panvk_chains[i] && (uint64_t)(uintptr_t)panvk_chains[i] == (uint64_t)handle) {
++         found = (struct wsi_swapchain *)panvk_chains[i];
++         break;
++      }
++   }
++   simple_mtx_unlock(&panvk_chains_lock);
++   return found;
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++panvk_WaitForPresentKHR(VkDevice device, VkSwapchainKHR swapchain,
++                        uint64_t presentId, uint64_t timeout)
++{
++   struct wsi_swapchain *sc = panvk_chains_find(swapchain);
++   if (!sc)
++      return VK_SUCCESS;
++   return panvk_android_swapchain_wait_for_present(sc, presentId, timeout);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++panvk_WaitForPresent2KHR(VkDevice device, VkSwapchainKHR swapchain,
++                         const VkPresentWait2InfoKHR *pPresentWait2Info)
++{
++   struct wsi_swapchain *sc = panvk_chains_find(swapchain);
++   if (!sc)
++      return VK_SUCCESS;
++   return panvk_android_swapchain_wait_for_present(
++      sc, pPresentWait2Info->presentId, pPresentWait2Info->timeout);
++}
++
+ static VkResult
+ panvk_android_swapchain_queue_present(
+    struct wsi_swapchain *swapchain,
+@@ -318,6 +381,7 @@ panvk_android_swapchain_destroy(
+    struct panvk_android_swapchain *chain = (struct panvk_android_swapchain *)swapchain;
+    VK_FROM_HANDLE(vk_device, dev, swapchain->device);
+ 
++   panvk_chains_set(swapchain, false);
+    vk_android_set_owned_ahb(NULL);
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+       if (chain->images[i].base.image != VK_NULL_HANDLE)
+@@ -470,6 +534,7 @@ panvk_wsi_android_create_swapchain(
+    }
+    vk_android_set_owned_ahb(NULL);
+ 
++   panvk_chains_set(&chain->base, true);
+    *swapchain_out = &chain->base;
+    return VK_SUCCESS;
+ }
