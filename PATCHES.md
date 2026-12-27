@@ -26,9 +26,9 @@
 - 0124-panvk-vary-precommit.patch
 - 0125-panvk-fix-vs-hash-capture.patch
 - 0126-panvk-no-present-wait-gts-draws-only.patch
-- 0127-kbase-wait-finished-atom-before-flush.patch
 - 0128-kbase-keep-fence-atoms-longer.patch
 - 0129-panvk-present-wait-support.patch
 - 0130-panvk-present-wait-foreign-swapchains.patch
+- 0131-panvk-tcs-indexed-tess-levels.patch
 
 **Summary:** 26 applied, 0 skipped
