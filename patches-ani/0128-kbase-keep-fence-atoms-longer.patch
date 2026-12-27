@@ -1,0 +1,43 @@
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+index 93187ac..07787e1 100644
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -3601,6 +3601,19 @@ kbase_reclaim_completed(struct kbase_kmod_dev *kd)
+    return n;
+ }
+ 
++/* ani 0128: completed atoms that are only kept for a fence or semaphore that
++ * has not been waited on yet. */
++static unsigned
++kbase_count_held_completed(struct kbase_kmod_dev *kd)
++{
++   unsigned n = 0;
++   simple_mtx_lock(&kd->atoms_lock);
++   for (unsigned i = 0; i < KBASE_MAX_ATOMS; i++)
++      n += kd->atoms[i].atom_number && kd->atoms[i].completed;
++   simple_mtx_unlock(&kd->atoms_lock);
++   return n;
++}
++
+ /* jm-v7 125: the atoms of one vkQueueSubmit go to the kernel in one
+  * JOB_SUBMIT (it takes an array) instead of one ioctl each: 5.6% of
+  * ARMSX2's render thread was those ioctls (about 3800 a second). Per thread:
+@@ -3678,7 +3691,17 @@ kbase_atom_alloc(struct kbase_kmod_dev *kd, struct pan_kmod_bo **bos,
+       kbase_defer_flush();
+       if (kbase_drain_events(kd, 0) < 0)
+          return NULL;
+-      if (!kbase_reclaim_completed(kd) && kbase_drain_events(kd, 1) < 0)
++      /* ani 0128: a completed atom that a fence has not waited for yet is
++       * reclaimed, and its number reused by a new atom, so the fence then
++       * waits for that new atom (FauxVkTest sync.fence_wait_after_job_wrap:
++       * a wait for finished work took 97 ms behind 400 later jobs).  Give the
++       * atoms in flight time to finish and free their numbers first, and
++       * reclaim the held ones only after about 30 ms, or at once when a lot
++       * of them are held (an app that never waits for its fences). */
++      if ((tries >= 30 || kbase_count_held_completed(kd) > 64) &&
++          kbase_reclaim_completed(kd))
++         continue;
++      if (kbase_drain_events(kd, 1) < 0)
+          return NULL;
+    }
+ 
