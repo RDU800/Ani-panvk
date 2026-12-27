@@ -1,0 +1,52 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index f07b297..bedb067 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -1588,6 +1588,31 @@ panvk_tess_lower_intr(nir_builder *b, nir_intrinsic_instr *intr,
+    }
+ }
+ 
++/* ani 0131: does a tess control shader index gl_TessLevelOuter or
++ * gl_TessLevelInner with a value only known at run time? */
++static bool
++panvk_tcs_indexes_tess_level(nir_shader *nir)
++{
++   nir_foreach_function_impl(impl, nir) {
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_deref)
++               continue;
++            nir_deref_instr *deref = nir_instr_as_deref(instr);
++            if (deref->deref_type != nir_deref_type_array ||
++                nir_src_is_const(deref->arr.index))
++               continue;
++            nir_variable *var = nir_deref_instr_get_variable(deref);
++            if (var && var->data.mode == nir_var_shader_out &&
++                (var->data.location == VARYING_SLOT_TESS_LEVEL_OUTER ||
++                 var->data.location == VARYING_SLOT_TESS_LEVEL_INNER))
++               return true;
++         }
++      }
++   }
++   return false;
++}
++
+ static bool
+ panvk_tess_lower(nir_shader *s)
+ {
+@@ -5903,6 +5928,15 @@ panvk_compile_shader(struct panvk_device *dev,
+       shader->gpu_prerast.has_side_effects = nir->info.writes_memory;
+ 
+       NIR_PASS(_, nir, nir_lower_var_copies);
++      /* ani 0131: gl_TessLevelOuter[gl_InvocationID] (an index only known at
++       * run time) was turned into a store at the wrong slot, and every patch
++       * got levels of 0 and was dropped (FauxVkTest
++       * stage.tess_levels_per_invocation).  The other stages get their
++       * indirect accesses unrolled before nir_lower_io (panvk_lower_nir_io);
++       * do the same here, but only when it is a tess level that is indexed. */
++      if (panvk_tcs_indexes_tess_level(nir))
++         NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees,
++                  nir_var_shader_out, UINT32_MAX);
+       NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
+                glsl_type_size, 0);
+       NIR_PASS(_, nir, nir_opt_constant_folding);
