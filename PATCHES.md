@@ -29,5 +29,6 @@
 - 0127-kbase-wait-finished-atom-before-flush.patch
 - 0128-kbase-keep-fence-atoms-longer.patch
 - 0129-panvk-present-wait-support.patch
+- 0130-panvk-present-wait-foreign-swapchains.patch
 
-**Summary:** 25 applied, 0 skipped
+**Summary:** 26 applied, 0 skipped
