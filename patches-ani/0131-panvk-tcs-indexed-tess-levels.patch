@@ -1,13 +1,14 @@
 diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
-index f07b297..bedb067 100644
+index f07b297..0a62ab7 100644
 --- a/src/panfrost/vulkan/panvk_vX_shader.c
 +++ b/src/panfrost/vulkan/panvk_vX_shader.c
-@@ -1588,6 +1588,31 @@ panvk_tess_lower_intr(nir_builder *b, nir_intrinsic_instr *intr,
+@@ -4148,6 +4148,32 @@ panvk_lower_nir(struct panvk_device *dev, nir_shader *nir,
     }
  }
  
 +/* ani 0131: does a tess control shader index gl_TessLevelOuter or
-+ * gl_TessLevelInner with a value only known at run time? */
++ * gl_TessLevelInner with a value only known at run time?  (Defined for every
++ * architecture: both tess control paths use it.) */
 +static bool
 +panvk_tcs_indexes_tess_level(nir_shader *nir)
 +{
@@ -31,10 +32,10 @@ index f07b297..bedb067 100644
 +   return false;
 +}
 +
- static bool
- panvk_tess_lower(nir_shader *s)
+ static void
+ panvk_lower_nir_io(nir_shader *nir)
  {
-@@ -5903,6 +5928,15 @@ panvk_compile_shader(struct panvk_device *dev,
+@@ -5903,6 +5929,15 @@ panvk_compile_shader(struct panvk_device *dev,
        shader->gpu_prerast.has_side_effects = nir->info.writes_memory;
  
        NIR_PASS(_, nir, nir_lower_var_copies);
@@ -50,3 +51,4 @@ index f07b297..bedb067 100644
        NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
                 glsl_type_size, 0);
        NIR_PASS(_, nir, nir_opt_constant_folding);
+        
