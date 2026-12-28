@@ -1,0 +1,16 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_shader.c b/src/panfrost/vulkan/panvk_vX_shader.c
+index bedb067..cca9a55 100644
+--- a/src/panfrost/vulkan/panvk_vX_shader.c
++++ b/src/panfrost/vulkan/panvk_vX_shader.c
+@@ -6114,6 +6114,11 @@ panvk_compile_shader(struct panvk_device *dev,
+       nir_shader *nir = info->nir;
+ 
+       NIR_PASS(_, nir, nir_lower_var_copies);
++      /* ani 0132: the same as 0131, for the Bifrost (v7) tess control path:
++       * 0131 only covered the other one. */
++      if (panvk_tcs_indexes_tess_level(nir))
++         NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees,
++                  nir_var_shader_out, UINT32_MAX);
+       NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out,
+                glsl_type_size, 0);
+       NIR_PASS(_, nir, nir_opt_constant_folding);
