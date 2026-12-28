@@ -30,5 +30,6 @@
 - 0129-panvk-present-wait-support.patch
 - 0130-panvk-present-wait-foreign-swapchains.patch
 - 0131-panvk-tcs-indexed-tess-levels.patch
+- 0132-panvk-v7-tcs-indexed-tess-levels.patch
 
-**Summary:** 26 applied, 0 skipped
+**Summary:** 27 applied, 0 skipped
