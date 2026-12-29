@@ -1,0 +1,39 @@
+diff --git a/src/panfrost/vulkan/panvk_v7_knobs.h b/src/panfrost/vulkan/panvk_v7_knobs.h
+index a7aa9ff..419404e 100644
+--- a/src/panfrost/vulkan/panvk_v7_knobs.h
++++ b/src/panfrost/vulkan/panvk_v7_knobs.h
+@@ -12,6 +12,11 @@
+ #ifndef PANVK_V7_KNOBS_H
+ #define PANVK_V7_KNOBS_H
+ 
++#include <stdlib.h>
++#include <string.h>
++
++#include "util/u_process.h"
++
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <stdlib.h>
+@@ -226,7 +231,21 @@ panvk_v7_tess_batch_budget(void)
+    static int64_t v = -1;
+    if (v < 0) {
+       const char *e = getenv("PANVK_V7_TESS_BATCH_MB");
+-      v = e ? atoll(e) : 32;
++      if (e) {
++         v = atoll(e);
++      } else {
++         /* ani 0133: the budget counts the WORST CASE (tess level 64) of every
++          * tessellated draw, about 1.6 MiB a patch, so 32 MiB held two draws
++          * of 20 patches and every further tessellated draw started a new
++          * batch (a split render pass): 484 us a draw in FauxVkTest, 30 us
++          * on the system driver.  The memory really committed is what the
++          * draws actually use, far less than that, and the buffers it bounds
++          * are 275 MiB (varyings) and 256 MiB (GS scratch) of VA, so 192 MiB
++          * still cannot overflow them.  Bonfire keeps 32 MiB: it has little
++          * RAM to spare. */
++         const char *name = util_get_process_name();
++         v = name && strcasestr(name, "bonfire") ? 32 : 192;
++      }
+       if (v < 0)
+          v = 0;
+    }

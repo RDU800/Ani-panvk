@@ -1,0 +1,16 @@
+diff --git a/src/panfrost/vulkan/panvk_vX_physical_device.c b/src/panfrost/vulkan/panvk_vX_physical_device.c
+index 9bd0e62..a0aabc2 100644
+--- a/src/panfrost/vulkan/panvk_vX_physical_device.c
++++ b/src/panfrost/vulkan/panvk_vX_physical_device.c
+@@ -585,7 +585,10 @@ panvk_per_arch(get_physical_device_features)(
+          PAN_ARCH >= 9 || !PANVK_DEBUG(NO_TESS),
+ 
+       /* VK_EXT_extended_dynamic_state3 */
+-      .extendedDynamicState3TessellationDomainOrigin = false,
++      /* ani 0134: all three tessellated draw paths read the domain origin from
++       * the dynamic state at draw time (it only flips the winding), so it can
++       * be set dynamically.  The system driver offers it. */
++      .extendedDynamicState3TessellationDomainOrigin = true,
+       .extendedDynamicState3DepthClampEnable = true,
+       .extendedDynamicState3PolygonMode = false,
+       .extendedDynamicState3RasterizationSamples = true,
