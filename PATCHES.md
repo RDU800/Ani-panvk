@@ -31,5 +31,7 @@
 - 0130-panvk-present-wait-foreign-swapchains.patch
 - 0131-panvk-tcs-indexed-tess-levels.patch
 - 0132-panvk-v7-tcs-indexed-tess-levels.patch
+- 0133-panvk-tess-batch-budget.patch
+- 0134-panvk-eds3-tess-domain-origin.patch
 
-**Summary:** 27 applied, 0 skipped
+**Summary:** 29 applied, 0 skipped
