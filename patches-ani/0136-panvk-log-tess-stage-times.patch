@@ -1,0 +1,169 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+index cdbb09a..add36ff 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_draw.c
+@@ -3164,6 +3164,53 @@ emit_tess_tcs_job(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_data *draw,
+                          dep_job_id, copy_job, &job, false);
+ }
+ 
++/* ani 0136: a GPU timestamp (barrier job) at a stage boundary of a tessellated
++ * draw.  Stage 0 starts a group, the others write into it. */
++static __thread unsigned tess_ts_group;
++
++static void
++tess_stamp(struct panvk_cmd_buffer *cmdbuf, unsigned idx)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("PANVK_GPU_TS");
++      on = !(e && e[0] == '0');
++   }
++   struct panvk_batch *batch = cmdbuf->cur_batch;
++   if (!on || !batch)
++      return;
++
++   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
++   if (!panvk_tess_ts_bo &&
++       panvk_priv_bo_create(dev, PANVK_TESS_TS_GROUPS * PANVK_TESS_TS_PER * 8,
++                            0, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, NULL,
++                            &panvk_tess_ts_bo) != VK_SUCCESS)
++      return;
++   if (!panvk_tess_ts_bo->addr.host)
++      return;
++
++   if (idx == 0) {
++      tess_ts_group = p_atomic_inc_return(&panvk_tess_ts_next) %
++                      PANVK_TESS_TS_GROUPS;
++      memset((uint64_t *)panvk_tess_ts_bo->addr.host +
++                tess_ts_group * PANVK_TESS_TS_PER, 0,
++             PANVK_TESS_TS_PER * 8);
++   }
++
++   struct pan_ptr job =
++      pan_pool_alloc_desc(&cmdbuf->desc_pool.base, WRITE_VALUE_JOB);
++   if (!job.gpu)
++      return;
++   pan_section_pack(job.cpu, WRITE_VALUE_JOB, PAYLOAD, payload) {
++      payload.type = MALI_WRITE_VALUE_TYPE_SYSTEM_TIMESTAMP;
++      payload.address = panvk_tess_ts_bo->addr.dev +
++                        (tess_ts_group * PANVK_TESS_TS_PER + idx) * 8;
++   };
++   pan_jc_add_job(&batch->vtc_jc, MALI_JOB_TYPE_WRITE_VALUE, true, false, 0, 0,
++                  &job, false);
++   util_dynarray_append(&batch->jobs, job.cpu);
++}
++
+ static void panvk_tess_draw(struct panvk_cmd_buffer *cmdbuf,
+                             const struct panvk_draw_data *draw);
+ 
+@@ -4354,6 +4401,8 @@ panvk_tess_draw(struct panvk_cmd_buffer *cmdbuf,
+       return;
+    }
+ 
++   tess_stamp(cmdbuf, 0); /* after the vertex and tess control jobs */
++
+    /* 2. The tessellator. */
+    struct panvk_precomp_ctx precomp_ctx = panvk_per_arch(precomp_cs)(cmdbuf);
+    /* jm-v7 027: a draw the CPU knows takes a grid for its own patches, not
+@@ -4367,11 +4416,14 @@ panvk_tess_draw(struct panvk_cmd_buffer *cmdbuf,
+       panlib_1d(MAX2(DIV_ROUND_UP(grid_patches, 64), 1));
+    panlib_v7_tessellate(&precomp_ctx, tess_grid, PANLIB_BARRIER_JM_BARRIER,
+                         TD(p), domain, POLY_TESS_MODE_COUNT);
++   tess_stamp(cmdbuf, 1); /* after the count kernel */
+    panlib_v7_tess_prefix(&precomp_ctx, panlib_1d(1), PANLIB_BARRIER_JM_BARRIER,
+                          td.gpu);
++   tess_stamp(cmdbuf, 2); /* after the prefix sum */
+    panlib_v7_tessellate(&precomp_ctx, tess_grid, PANLIB_BARRIER_JM_BARRIER,
+                         TD(p), domain, POLY_TESS_MODE_WITH_COUNTS);
+    const unsigned tess_job = cmdbuf->cur_batch->vtc_jc.job_index;
++   tess_stamp(cmdbuf, 3); /* after the tessellate kernel */
+ 
+    /* 3. The tess eval shader as the vertex shader of the generated draw. */
+    gfx->vs.shader = tes;
+@@ -4392,6 +4444,7 @@ panvk_tess_draw(struct panvk_cmd_buffer *cmdbuf,
+    gfx->tess.gs_scratch =
+       nested && dev->tess_gs_scratch[0] && !gfx->xfb.active;
+    panvk_cmd_draw_indirect(cmdbuf, &out);
++   tess_stamp(cmdbuf, 4); /* after the draw of the generated vertices */
+    gfx->tess.gs_scratch = false;
+ #undef TD
+ 
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+index 2dee0e6..b057f9b 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_gpu_queue.c
+@@ -540,6 +540,41 @@ panvk_gprof_report_locked(uint64_t now)
+       }
+       panvk_gprof_gap_ns = panvk_gprof_gap_n = panvk_gprof_gap_max_ns =
+          panvk_gprof_gap_big = 0;
++
++      /* ani 0136: GPU time in the stages of tessellated draws, from the
++       * timestamps tess_stamp() wrote (groups that were fully written). */
++      if (panvk_tess_ts_bo && panvk_tess_ts_bo->addr.host &&
++          panvk_gprof_ns_per_tick) {
++         static uint32_t read_to;
++         volatile uint64_t *ts = panvk_tess_ts_bo->addr.host;
++         const uint32_t next = p_atomic_read(&panvk_tess_ts_next);
++         uint32_t from = read_to;
++         if (next - from > PANVK_TESS_TS_GROUPS)
++            from = next - PANVK_TESS_TS_GROUPS;
++         double stage_ns[4] = {0, 0, 0, 0};
++         unsigned draws = 0;
++         for (uint32_t g = from + 1; g <= next; g++) {
++            volatile uint64_t *t =
++               ts + (g % PANVK_TESS_TS_GROUPS) * PANVK_TESS_TS_PER;
++            const uint64_t v[5] = {t[0], t[1], t[2], t[3], t[4]};
++            if (!v[0] || !v[1] || !v[2] || !v[3] || !v[4] || v[1] < v[0] ||
++                v[2] < v[1] || v[3] < v[2] || v[4] < v[3])
++               continue;
++            for (unsigned i = 0; i < 4; i++)
++               stage_ns[i] += (v[i + 1] - v[i]) * panvk_gprof_ns_per_tick;
++            for (unsigned i = 0; i < PANVK_TESS_TS_PER; i++)
++               t[i] = 0;
++            draws++;
++         }
++         read_to = next;
++         if (draws)
++            mesa_logi("GPROF tess draw stages, GPU time a draw over %u draws "
++                      "(us): count %.0f, prefix %.0f, tessellate %.0f, "
++                      "generated draw %.0f",
++                      draws, stage_ns[0] / 1e3 / draws,
++                      stage_ns[1] / 1e3 / draws, stage_ns[2] / 1e3 / draws,
++                      stage_ns[3] / 1e3 / draws);
++      }
+    }
+    {
+       /* ani 0109: how many atoms there are, and of what kind.  The list
+diff --git a/src/panfrost/vulkan/panvk_cpu_prof.h b/src/panfrost/vulkan/panvk_cpu_prof.h
+index 29e403b..4d37b4d 100644
+--- a/src/panfrost/vulkan/panvk_cpu_prof.h
++++ b/src/panfrost/vulkan/panvk_cpu_prof.h
+@@ -33,6 +33,13 @@ enum panvk_cpu_prof_id {
+    PANVK_CPU_PROF_COUNT,
+ };
+ 
++/* ani 0136: GPU timestamps between the stages of a tessellated draw.  A draw
++ * takes a group of 8 slots; the log reads the groups that were fully written. */
++#define PANVK_TESS_TS_GROUPS 2048
++#define PANVK_TESS_TS_PER 8
++extern struct panvk_priv_bo *panvk_tess_ts_bo;
++extern uint32_t panvk_tess_ts_next;
++
+ /* The entry point this thread is inside of (id + 1), 0 = none. */
+ extern __thread unsigned panvk_cpu_prof_cur;
+ 
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 00af6d6..c6b3355 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -31,6 +31,10 @@
+ 
+ /* ani 0110: see panvk_cpu_prof.h. */
+ __thread unsigned panvk_cpu_prof_cur;
++
++/* ani 0136: see panvk_cpu_prof.h. */
++struct panvk_priv_bo *panvk_tess_ts_bo;
++uint32_t panvk_tess_ts_next;
+ #include "git_sha1.h"
+ 
+ #include "vk_android.h"
