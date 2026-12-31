@@ -34,5 +34,6 @@
 - 0133-panvk-tess-batch-budget.patch
 - 0134-panvk-eds3-tess-domain-origin.patch
 - 0135-poly-tess-level-cap.patch
+- 0136-panvk-log-tess-stage-times.patch
 
-**Summary:** 30 applied, 0 skipped
+**Summary:** 31 applied, 0 skipped
