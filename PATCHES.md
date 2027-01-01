@@ -35,5 +35,6 @@
 - 0134-panvk-eds3-tess-domain-origin.patch
 - 0135-poly-tess-level-cap.patch
 - 0136-panvk-log-tess-stage-times.patch
+- 0137-panvk-cheaper-logging.patch
 
-**Summary:** 31 applied, 0 skipped
+**Summary:** 32 applied, 0 skipped
