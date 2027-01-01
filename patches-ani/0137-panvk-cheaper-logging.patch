@@ -1,0 +1,48 @@
+diff --git a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+index d508e6e..ec747c7 100644
+--- a/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
++++ b/src/panfrost/vulkan/jm/panvk_vX_cmd_buffer.c
+@@ -454,8 +454,12 @@ cmd_close_batch_impl(struct panvk_cmd_buffer *cmdbuf)
+    /* ani 0126: only chains that draw get the timestamp jobs; a compute or
+     * transfer only chain has nothing to time (FauxVkTest lost the device in a
+     * first submit of a clear and a compute with the timestamps on). */
++   /* ani 0137: time one batch in eight.  A timestamped batch cannot overlap
++    * the fragment work before it, so timing all of them took the overlap away
++    * from every batch; the averages of a sample are the same. */
++   static uint32_t gts_seen;
+    if (batch->vtc_jc.first_job && batch->diag.draws &&
+-       panvk_per_arch(gts_on)())
++       panvk_per_arch(gts_on)() && (p_atomic_inc_return(&gts_seen) & 7) == 0)
+       emit_gts(cmdbuf, batch);
+ 
+    if (batch->tlsinfo.tls.size) {
+@@ -985,6 +989,13 @@ static void
+ panvk_barrier_note(const VkDependencyInfo *dep, bool needs_frag_done,
+                    bool batch_open)
+ {
++   /* ani 0137: one barrier in sixteen is looked at (a lock, a search of the
++    * table and a clock read a barrier showed in pipeline_barriers); each one
++    * counts for sixteen. */
++   static uint32_t seen;
++   if (p_atomic_inc_return(&seen) & 15)
++      return;
++
+    static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
+    static struct panvk_barrier_row rows[64];
+    static unsigned nrows;
+@@ -1026,11 +1037,11 @@ panvk_barrier_note(const VkDependencyInfo *dep, bool needs_frag_done,
+                                         .frag = needs_frag_done};
+    }
+    if (row) {
+-      row->n++;
+-      row->open += batch_open;
++      row->n += 16;
++      row->open += batch_open * 16;
+    }
+-   total++;
+-   total_frag += needs_frag_done;
++   total += 16;
++   total_frag += needs_frag_done * 16;
+ 
+    if (now - window_start >= 5000000000ull) {
+       const double secs = (now - window_start) / 1e9;
